@@ -121,6 +121,20 @@ function Invoke-NativeCommand {
 	}
 }
 
+function Sign-OwnMacCode {
+	param(
+		[Parameter(Mandatory)][string]$MacOsDirectory,
+		[Parameter(Mandatory)][string]$AppBundle,
+		[Parameter(Mandatory)][string]$Identity
+	)
+	foreach ($relativePath in @('update/WarrenqF1.Updater', 'WarrenqAIEngine/Launcher/WarrenqAILauncher')) {
+		$executable = Join-Path $MacOsDirectory $relativePath
+		Invoke-NativeCommand -Name 'codesign' -Arguments @('--force', '--options', 'runtime', '--timestamp', '--sign', $Identity, $executable)
+		Invoke-NativeCommand -Name 'codesign' -Arguments @('--verify', '--strict', $executable)
+	}
+	Invoke-NativeCommand -Name 'codesign' -Arguments @('--force', '--options', 'runtime', '--timestamp', '--sign', $Identity, $AppBundle)
+}
+
 function Set-ExecutablePermission {
 	param(
 		[Parameter(Mandatory)]
@@ -288,7 +302,7 @@ try {
 	if (-not [string]::IsNullOrWhiteSpace($SigningIdentity)) {
 		Test-RequiredCommand -Name "codesign"
 		Write-Host "使用 Developer ID 身份签名 macOS 应用：$SigningIdentity"
-		Invoke-NativeCommand -Name "codesign" -Arguments @("--force", "--deep", "--options", "runtime", "--timestamp", "--sign", $SigningIdentity, $appBundle)
+		Sign-OwnMacCode -MacOsDirectory $macOsDirectory -AppBundle $appBundle -Identity $SigningIdentity
 		Invoke-NativeCommand -Name "codesign" -Arguments @("--verify", "--deep", "--strict", $appBundle)
 
 		$notarizationArchive = Join-Path $stagingDirectory "${applicationName}-notarization.zip"

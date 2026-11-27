@@ -32,3 +32,8 @@ OnlyOffice 静态资源在安装包中存放在 Contents/Resources/Addin/Office�
 Contents/MacOS/Addin/Office 为指向它的相对符号链接，原运行时路径保持不变。
 这样避免 codesign 将 9.4.0-develop 等资源目录误认为嵌套代码包。发布目录及
 升级差分包的目录结构不变。DMG 使用 ditto 复制应用以保留符号链接和签名。
+
+签名时单独签名 WarrenqF1.Updater、WarrenqAILauncher 和主应用，不使用
+codesign --deep 签名，不覆盖 Node、7zz 等第三方程序的签名。Apple 公证仍要求随包
+分发的可执行文件具有有效签名；第三方程序如未签名或签名不符合要求，需更换为供应商
+提供的合适版本，再根据 Apple 公证日志处理。
