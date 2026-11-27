@@ -40,8 +40,14 @@ function Submit-ForNotarization {
 		[string]$Description
 	)
 
-	Write-Host "提交 $Description 到 Apple 公证服务并等待结果。"
-	$output = & xcrun notarytool submit $Path --keychain-profile $NotaryKeychainProfile --wait --output-format json 2>&1
+	$submitArguments = @('notarytool', 'submit', $Path, '--keychain-profile', $NotaryKeychainProfile, '--output-format', 'json')
+	if ($env:APPLE_NOTARY_S3_ACCELERATION -eq '1') {
+		Write-Host "提交 $Description 到 Apple 公证服务（使用 S3 加速上传端点）。"
+	} else {
+		$submitArguments += '--no-s3-acceleration'
+		Write-Host "提交 $Description 到 Apple 公证服务（使用非加速上传端点）。"
+	}
+	$output = & xcrun @submitArguments 2>&1
 	$exitCode = $LASTEXITCODE
 	$outputText = ($output | ForEach-Object { [string]$_ }) -join [Environment]::NewLine
 	if (-not [string]::IsNullOrWhiteSpace($outputText)) {
@@ -49,22 +55,55 @@ function Submit-ForNotarization {
 	}
 	if ($exitCode -ne 0) {
 		if ($outputText -match 'HTTPClientError\.connectTimeout') {
-			throw "Apple 公证连接超时：$Description。提交状态不确定，请先使用 xcrun notarytool history --keychain-profile '<公证配置名称>' 查看提交记录，不要自动重复提交；公证及票据装订验证完成前不要分发安装包。"
+			throw "Apple 公证连接超时：$Description。提交状态不确定，请先使用 xcrun notarytool history --keychain-profile '<公证配置名称>' 查看提交记录，不要自动重复提交；公证及票据装订验证完成前不要分发安装包。可检查网络或在确认后尝试切换 S3 上传端点。"
 		}
-		throw "Apple 公证提交失败（退出代码：$exitCode）：$Description"
+		throw "Apple 公证提交失败（退出代码：$exitCode）：$Description。提交状态可能不确定，请检查 notarytool history 后再重试。"
 	}
 
 	try {
 		$submission = ConvertFrom-Json -InputObject $outputText -ErrorAction Stop
+		$id = [string]$submission.id
+		if ($id -notmatch '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') { throw '缺少有效提交 ID' }
 	}
 	catch {
-		throw "无法解析 Apple 公证结果：$Description。原始输出：$outputText"
+		throw "无法解析 Apple 公证结果：$Description。提交状态不确定，请检查 notarytool history。原始输出：$outputText"
 	}
-	if ($submission.status -ne "Accepted") {
-		$logHint = if ([string]::IsNullOrWhiteSpace([string]$submission.id)) { "" } else { " 可用 xcrun notarytool log $($submission.id) --keychain-profile `"$NotaryKeychainProfile`" 查询详情。" }
-		throw "Apple 未接受 $Description 公证，状态：$($submission.status)。$logHint"
+	Write-Host "已提交 $Description，提交 ID：$id；等待 Apple 公证结果。"
+	for ($attempt = 1; $attempt -le 5; $attempt++) {
+		$output = & xcrun notarytool wait $id --keychain-profile $NotaryKeychainProfile --output-format json 2>&1
+		$exitCode = $LASTEXITCODE
+		$outputText = ($output | ForEach-Object { [string]$_ }) -join [Environment]::NewLine
+		if ($exitCode -eq 0) { break }
+		Write-Host $outputText
+		if ($outputText -notmatch '(?i)HTTPClientError\.(connectTimeout|readTimeout|writeTimeout|remoteConnectionClosed)|timed? ?out|connection (reset|refused|closed)|network connection (was )?lost|temporarily unavailable|\b(502|503|504)\b' -or $attempt -eq 5) {
+			throw "Apple 公证等待失败：$Description，提交 ID：$id。请使用 xcrun notarytool wait $id --keychain-profile '<公证配置名称>' 查询；不要重复提交或分发未验证的安装包。"
+		}
+		Write-Host "公证等待遇到暂时性网络错误，稍后重新查询同一提交（$attempt/5）。"
+		Start-Sleep -Seconds (15 * $attempt)
 	}
-	Write-Host "Apple 已接受 $Description 公证（提交 ID：$($submission.id)）。"
+	try { $result = ConvertFrom-Json -InputObject $outputText -ErrorAction Stop }
+	catch { throw "无法解析 Apple 公证结果：$Description，提交 ID：$id。原始输出：$outputText" }
+	if ($result.id -and [string]$result.id -ne $id) {
+		throw "Apple 公证结果的提交 ID 不匹配：期望 $id，收到 $($result.id)。请核查公证状态，勿分发安装包。"
+	}
+	if ($result.status -ne "Accepted") {
+		throw "Apple 未接受 $Description 公证，状态：$($result.status)。可用 xcrun notarytool log $id --keychain-profile `"$NotaryKeychainProfile`" 查询详情。"
+	}
+	Write-Host "Apple 已接受 $Description 公证（提交 ID：$id）。"
+}
+
+function Invoke-StapleWithRetry {
+	param([Parameter(Mandatory)][string]$Path)
+	for ($attempt = 1; $attempt -le 5; $attempt++) {
+		$output = & xcrun stapler staple $Path 2>&1
+		$exitCode = $LASTEXITCODE
+		$outputText = ($output | ForEach-Object { [string]$_ }) -join [Environment]::NewLine
+		if ($outputText) { Write-Host $outputText }
+		if ($exitCode -eq 0) { return }
+		if ($attempt -eq 5) { throw "票据装订失败（退出代码：$exitCode）：$Path。请检查网络和上述错误，勿分发未经验证的安装包。" }
+		Write-Host "票据装订失败，稍后重试（$attempt/5）。"
+		Start-Sleep -Seconds (15 * $attempt)
+	}
 }
 
 function Invoke-NativeCommand {
@@ -180,6 +219,7 @@ $macOsDirectory = Join-Path $appBundle "Contents/MacOS"
 $resourcesDirectory = Join-Path $appBundle "Contents/Resources"
 $dmgContentsDirectory = Join-Path $stagingDirectory "dmg-contents"
 $dmgFile = Join-Path $OutputDirectory ("WarrenqF1-$Version-$RuntimeIdentifier.dmg")
+$pendingDmgFile = Join-Path $stagingDirectory ("WarrenqF1-$Version-$RuntimeIdentifier.dmg")
 $writableDmgFile = Join-Path $stagingDirectory "WarrenqF1.rw.dmg"
 $mountPoint = Join-Path $stagingDirectory "mount"
 $dmgAttached = $false
@@ -254,7 +294,7 @@ try {
 		$notarizationArchive = Join-Path $stagingDirectory "${applicationName}-notarization.zip"
 		Invoke-NativeCommand -Name "ditto" -Arguments @("-c", "-k", "--keepParent", $appBundle, $notarizationArchive)
 		Submit-ForNotarization -Path $notarizationArchive -Description "macOS 应用"
-		Invoke-NativeCommand -Name "xcrun" -Arguments @("stapler", "staple", $appBundle)
+		Invoke-StapleWithRetry -Path $appBundle
 		Invoke-NativeCommand -Name "xcrun" -Arguments @("stapler", "validate", $appBundle)
 		Invoke-NativeCommand -Name "codesign" -Arguments @("--verify", "--deep", "--strict", $appBundle)
 	}
@@ -263,9 +303,6 @@ try {
 	Invoke-NativeCommand -Name "ln" -Arguments @("-s", "/Applications", (Join-Path $dmgContentsDirectory "Applications"))
 	Copy-Item -LiteralPath $iconFile -Destination (Join-Path $dmgContentsDirectory ".VolumeIcon.icns") -Force
 
-	if (Test-Path -LiteralPath $dmgFile -PathType Leaf) {
-		Remove-Item -LiteralPath $dmgFile -Force
-	}
 	Invoke-NativeCommand -Name "hdiutil" -Arguments @("create", "-volname", $applicationName, "-srcfolder", $dmgContentsDirectory, "-ov", "-format", "UDRW", $writableDmgFile)
 	New-Item -ItemType Directory -Path $mountPoint -Force | Out-Null
 	try {
@@ -281,17 +318,18 @@ try {
 			$dmgAttached = $false
 		}
 	}
-	Invoke-NativeCommand -Name "hdiutil" -Arguments @("convert", $writableDmgFile, "-format", "UDZO", "-o", $dmgFile)
+	Invoke-NativeCommand -Name "hdiutil" -Arguments @("convert", $writableDmgFile, "-format", "UDZO", "-o", $pendingDmgFile)
 	if (-not [string]::IsNullOrWhiteSpace($SigningIdentity)) {
 		$diskImageIdentifier = "$BundleIdentifier.dmg"
 		Write-Host "使用 Developer ID 身份签名 DMG：$SigningIdentity"
-		Invoke-NativeCommand -Name "codesign" -Arguments @("--force", "--timestamp", "--sign", $SigningIdentity, "--identifier", $diskImageIdentifier, $dmgFile)
-		Invoke-NativeCommand -Name "codesign" -Arguments @("--verify", "--strict", $dmgFile)
-		Submit-ForNotarization -Path $dmgFile -Description "macOS DMG"
-		Invoke-NativeCommand -Name "xcrun" -Arguments @("stapler", "staple", $dmgFile)
-		Invoke-NativeCommand -Name "xcrun" -Arguments @("stapler", "validate", $dmgFile)
-		Invoke-NativeCommand -Name "codesign" -Arguments @("--verify", "--strict", $dmgFile)
+		Invoke-NativeCommand -Name "codesign" -Arguments @("--force", "--timestamp", "--sign", $SigningIdentity, "--identifier", $diskImageIdentifier, $pendingDmgFile)
+		Invoke-NativeCommand -Name "codesign" -Arguments @("--verify", "--strict", $pendingDmgFile)
+		Submit-ForNotarization -Path $pendingDmgFile -Description "macOS DMG"
+		Invoke-StapleWithRetry -Path $pendingDmgFile
+		Invoke-NativeCommand -Name "xcrun" -Arguments @("stapler", "validate", $pendingDmgFile)
+		Invoke-NativeCommand -Name "codesign" -Arguments @("--verify", "--strict", $pendingDmgFile)
 	}
+	Move-Item -LiteralPath $pendingDmgFile -Destination $dmgFile -Force
 }
 finally {
 	if ($dmgAttached) {

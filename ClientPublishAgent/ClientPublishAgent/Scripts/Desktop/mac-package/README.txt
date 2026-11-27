@@ -17,6 +17,17 @@ PersonalAgentPlatform/mac-signing-settings.json；未保存过时使用 APPLE_SI
 和 APPLE_NOTARY_PROFILE 环境变量作为初始值。清空输入也会保存。此文件不保存密码、
 证书私钥或 notarytool 凭据；证书和凭据仍需事先配置在 Mac 钥匙串中。
 
+公证上传使用 notarytool 的 --no-s3-acceleration，避免依赖 S3 加速端点。
+如确认该端点在当前网络不可用，可在启动打包程序之前设置环境变量
+APPLE_NOTARY_S3_ACCELERATION=1，改用 Apple 默认的 S3 加速端点；清除变量恢复默认设置。
+切换端点前，如上次提交状态不确定，仍需先检查 history，不能自动判断是否适合重新提交。
+Mac 仍须能通过 HTTPS 访问 Apple 公证服务和 notary-submissions-prod.s3.us-west-2.amazonaws.com；
+装订票据还需要访问 Apple CloudKit。提交成功后等待阶段的暂时性网络错误会重试查询同一提交 ID；
+装订失败也会有限次数重试，之后仍会验证票据和签名。
+提交阶段超时时状态可能不确定，脚本不会自动重复提交；请先使用提示中的 history 查询。
+等待失败时可用日志中的提交 ID 查询状态；打包失败会清理临时文件，不会将未完成验证的
+DMG 写入最终输出路径。原有同名 DMG 会保留，不能把它当作本次打包的结果。
+
 OnlyOffice 静态资源在安装包中存放在 Contents/Resources/Addin/Office，
 Contents/MacOS/Addin/Office 为指向它的相对符号链接，原运行时路径保持不变。
 这样避免 codesign 将 9.4.0-develop 等资源目录误认为嵌套代码包。发布目录及
