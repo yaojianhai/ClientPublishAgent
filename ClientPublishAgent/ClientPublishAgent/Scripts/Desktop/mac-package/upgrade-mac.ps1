@@ -6,7 +6,11 @@
 	[string]$OssHost,
 	[string]$RootDirectory,
 	[string]$SourceDirectory = $env:CLIENT_PUBLISH_SOURCE_DIRECTORY,
-	[bool]$BackupStagingRelease = $true
+	[bool]$BackupStagingRelease = $true,
+	[string]$SigningIdentity = $env:APPLE_SIGNING_IDENTITY,
+	[string]$NotaryKeychainProfile = $env:APPLE_NOTARY_PROFILE,
+	[string]$BundleIdentifier = "com.gildata.warrenqf1",
+	[string]$InstallerOutputDirectory
 )
 
 $ErrorActionPreference = "Stop"
@@ -68,6 +72,58 @@ $manifest = [ordered]@{
 	updatePath = "update/"
 }
 [System.IO.File]::WriteAllText((Join-Path $stagingDirectory "generalupdate.manifest.json"), ($manifest | ConvertTo-Json -Compress), [System.Text.UTF8Encoding]::new($false))
+
+if ([string]::IsNullOrWhiteSpace($SigningIdentity) -ne [string]::IsNullOrWhiteSpace($NotaryKeychainProfile)) {
+	throw "macOS 自动更新要求同时提供 Developer ID 签名身份和 notarytool 钥匙串配置名称。"
+}
+if (-not [string]::IsNullOrWhiteSpace($SigningIdentity)) {
+	if ($shouldGenerateUpgradePackage -or $InstallerOutputDirectory) {
+		$packageScript = Join-Path $PSScriptRoot "package-mac.ps1"
+		$hasInstallerOutput = -not [string]::IsNullOrWhiteSpace($InstallerOutputDirectory)
+		$packageOutput = if ($hasInstallerOutput) { $InstallerOutputDirectory } else {
+			Join-Path $RootDirectory (".mac-update-" + [guid]::NewGuid().ToString("N"))
+		}
+		try {
+			& $packageScript -RuntimeIdentifier $RuntimeIdentifier -RootDirectory $RootDirectory -PublishDirectory $stagingDirectory `
+				-OutputDirectory $packageOutput -SigningIdentity $SigningIdentity -NotaryKeychainProfile $NotaryKeychainProfile -BundleIdentifier $BundleIdentifier
+			if ($shouldGenerateUpgradePackage) {
+				$dmgFile = Join-Path $packageOutput "WarrenqF1-$NextVersion-$RuntimeIdentifier.dmg"
+				New-Item -ItemType Directory -Path $patchOutputDirectory -Force | Out-Null
+				$packageName = "app_v${CurrentVersion}_to_v${NextVersion}.dmg"
+				$finalPackage = Join-Path $patchOutputDirectory $packageName
+				$tmpPackage = $finalPackage + ".$([guid]::NewGuid().ToString('N')).tmp"
+				$feedPath = Join-Path $patchOutputDirectory "mac_app_update.json"
+				$tmpFeed = $feedPath + ".$([guid]::NewGuid().ToString('N')).tmp"
+				try {
+					Copy-Item -LiteralPath $dmgFile -Destination $tmpPackage
+					$record = [ordered]@{
+						PacketName = $packageName
+						Hash = (Get-FileHash -LiteralPath $tmpPackage -Algorithm SHA256).Hash.ToLowerInvariant()
+						Version = $NextVersion
+						Url = $OssHost.TrimEnd('/') + '/' + [Uri]::EscapeDataString($packageName)
+						PubTime = [DateTimeOffset]::UtcNow.ToString('O')
+					}
+					ConvertTo-Json -InputObject @($record) -Compress | Set-Content -LiteralPath $tmpFeed -Encoding utf8NoBOM
+					[IO.File]::Move($tmpPackage, $finalPackage, $true)
+					[IO.File]::Move($tmpFeed, $feedPath, $true)
+				}
+				finally {
+					foreach ($tempFile in $tmpPackage, $tmpFeed) {
+						if (Test-Path -LiteralPath $tempFile) { Remove-Item -LiteralPath $tempFile -Force }
+					}
+				}
+				Write-Host "macOS 完整升级映像和更新清单生成完成：$patchOutputDirectory"
+			}
+		}
+		finally {
+			if (-not $hasInstallerOutput -and (Test-Path -LiteralPath $packageOutput)) {
+				Remove-Item -LiteralPath $packageOutput -Recurse -Force
+			}
+		}
+	}
+	if ($BackupStagingRelease) { Backup-StagingRelease -StagingDirectory $stagingDirectory -Version $NextVersion }
+	return
+}
 
 function Save-OldRelease {
 	param(

@@ -21,7 +21,7 @@
 $ErrorActionPreference = "Stop"
 $hasSigningIdentity = -not [string]::IsNullOrWhiteSpace($SigningIdentity)
 $hasNotaryKeychainProfile = -not [string]::IsNullOrWhiteSpace($NotaryKeychainProfile)
-if ($PackageType -in "installer", "upgrade-installer" -and $hasSigningIdentity -ne $hasNotaryKeychainProfile) {
+if ($hasSigningIdentity -ne $hasNotaryKeychainProfile) {
 	throw "macOS 完整分发要求同时提供 Developer ID 签名身份和 notarytool 钥匙串配置名称；两项都留空时生成未签名测试包。"
 }
 $publishAotEnabled = $PublishAot -eq "true"
@@ -70,13 +70,19 @@ if ([string]::IsNullOrWhiteSpace($OutputDirectory)) { $packageParameters.OutputD
 $packageParameters.SigningIdentity = $SigningIdentity
 $packageParameters.NotaryKeychainProfile = $NotaryKeychainProfile
 & $publishScript @publishParameters
+$upgradeParameters.SigningIdentity = $SigningIdentity
+$upgradeParameters.NotaryKeychainProfile = $NotaryKeychainProfile
+if ($hasSigningIdentity -and $PackageType -in "upgrade", "upgrade-installer") {
+	$upgradeParameters.BundleIdentifier = $BundleIdentifier
+	if ($PackageType -eq "upgrade-installer") { $upgradeParameters.InstallerOutputDirectory = $packageParameters.OutputDirectory }
+}
 if ($PackageType -in "upgrade", "upgrade-installer") { & $upgradeScript @upgradeParameters }
 if ($PackageType -eq "installer") {
 	$stagingDirectory = Join-Path $rootDirectory "StagingRelease"
 	$manifest = [ordered]@{ mainAppName = "WarrenqF1.Desktop"; clientVersion = $NextVersion; appType = "OssClient"; updateAppName = "WarrenqF1.Updater"; updatePath = "update/" }
 	[System.IO.File]::WriteAllText((Join-Path $stagingDirectory "generalupdate.manifest.json"), ($manifest | ConvertTo-Json -Compress), [System.Text.UTF8Encoding]::new($false))
 }
-if ($PackageType -in "installer", "upgrade-installer") { & $packageScript @packageParameters }
+if ($PackageType -eq "installer" -or ($PackageType -eq "upgrade-installer" -and -not $hasSigningIdentity)) { & $packageScript @packageParameters }
 $stagingDirectory = Join-Path $rootDirectory "StagingRelease"
 $manifestFile = Join-Path $stagingDirectory "generalupdate.manifest.json"
 if (-not (Test-Path -LiteralPath $manifestFile -PathType Leaf)) { throw "未找到升级发布清单：$manifestFile" }

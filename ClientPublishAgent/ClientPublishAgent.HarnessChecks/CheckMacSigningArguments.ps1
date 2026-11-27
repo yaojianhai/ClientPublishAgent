@@ -12,7 +12,7 @@ try {
 	Copy-Item -LiteralPath (Join-Path $scripts 'publish-root-config.ps1') -Destination $root
 	Set-Content -LiteralPath (Join-Path $root 'backup-staging-release.ps1') -Value 'function Backup-StagingRelease { param($StagingDirectory, $Version) }'
 	Set-Content -LiteralPath (Join-Path $mac 'publish-mac.ps1') -Value 'param($RootDirectory,$RuntimeIdentifier,$PublishAot) New-Item -ItemType Directory -Path (Join-Path $RootDirectory "StagingRelease") -Force | Out-Null'
-	Set-Content -LiteralPath (Join-Path $mac 'upgrade-mac.ps1') -Value 'param($CurrentVersion,$NextVersion,$RuntimeIdentifier,$OssHost,$RootDirectory,$BackupStagingRelease)'
+	Set-Content -LiteralPath (Join-Path $mac 'upgrade-mac.ps1') -Value 'param($CurrentVersion,$NextVersion,$RuntimeIdentifier,$OssHost,$RootDirectory,$BackupStagingRelease,$SigningIdentity,$NotaryKeychainProfile,$BundleIdentifier,$InstallerOutputDirectory) if ($InstallerOutputDirectory) { & (Join-Path $PSScriptRoot "package-mac.ps1") -SigningIdentity $SigningIdentity -NotaryKeychainProfile $NotaryKeychainProfile }'
 	Set-Content -LiteralPath (Join-Path $mac 'package-mac.ps1') -Value 'param($BundleIdentifier,$RootDirectory,$PublishDirectory,$RuntimeIdentifier,$OutputDirectory,$SigningIdentity = $env:APPLE_SIGNING_IDENTITY,$NotaryKeychainProfile = $env:APPLE_NOTARY_PROFILE) @{ Identity = $SigningIdentity; Profile = $NotaryKeychainProfile } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $PSScriptRoot "result.json")'
 	$env:APPLE_SIGNING_IDENTITY = 'environment identity'
 	$env:APPLE_NOTARY_PROFILE = 'environment profile'

@@ -21,3 +21,23 @@ function Move-MacOfficeResources {
 		if (-not (Test-Path -LiteralPath $officeDirectory -PathType Container)) { throw "Office 资源链接无效：$officeDirectory" }
 	}
 }
+
+function Move-MacAiResources {
+	param(
+		[Parameter(Mandatory)][string]$MacOsDirectory,
+		[Parameter(Mandatory)][string]$ResourcesDirectory
+	)
+	$source = Join-Path $MacOsDirectory 'WarrenqAIEngine/warrenqai'
+	if (-not (Test-Path -LiteralPath $source)) { return }
+	$item = Get-Item -LiteralPath $source -Force
+	if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+		throw "AI 资源路径不是普通目录：$source"
+	}
+	$destination = Join-Path $ResourcesDirectory 'WarrenqAIEngine'
+	New-Item -ItemType Directory -Path $destination -Force | Out-Null
+	Move-Item -LiteralPath $source -Destination (Join-Path $destination 'warrenqai')
+	& ln -s '../../Resources/WarrenqAIEngine/warrenqai' $source
+	if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $source -PathType Container)) {
+		throw "无法创建 AI 资源链接：$source"
+	}
+}

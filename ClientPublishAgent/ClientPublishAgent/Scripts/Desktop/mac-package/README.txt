@@ -4,6 +4,12 @@ macOS 升级差分工具
 - x64/GeneralUpdate.Tools.Cmd：Intel Mac（x86_64）。
 - arm64/GeneralUpdate.Tools.Cmd：Apple Silicon 原生环境（arm64）。
 
+使用 Developer ID 和公证配置生成升级包时，发布目录 OutputPatchPackage 会包含
+app_v旧版本_to_v新版本.dmg 和 mac_app_update.json。将两者发布到对应架构目录，
+先上传 DMG，再更新 mac_app_update.json。新版 macOS 客户端根据该清单下载并验证
+整个应用包，更新时替换 .app。首次迁移需要用新版公证 DMG 安装一次，从该版本开始自动更新。
+原有 oss_config.json 只供旧版差分更新使用，迁移发布时应与新版清单区分。
+
 工具随仓库提供，构建和发布时会复制到输出目录的 Scripts/Desktop/mac-package。
 升级脚本根据 uname -m 选择可在当前环境执行的工具，而不是根据目标安装包的架构选择。
 只有目标版本高于当前版本且 OldRelease 中已有上一版文件时，才需要执行差分工具。
@@ -32,6 +38,8 @@ OnlyOffice 静态资源在安装包中存放在 Contents/Resources/Addin/Office�
 Contents/MacOS/Addin/Office 为指向它的相对符号链接，原运行时路径保持不变。
 这样避免 codesign 将 9.4.0-develop 等资源目录误认为嵌套代码包。发布目录及
 升级差分包的目录结构不变。DMG 使用 ditto 复制应用以保留符号链接和签名。
+WarrenqAIEngine/warrenqai 数据也存放在 Contents/Resources 中，原路径使用相对符号链接，
+避免 codesign 将 LICENSE 等数据文件当作嵌套代码。请在 macOS 上验证运行时资源访问。
 
 签名时单独签名 WarrenqF1.Updater、WarrenqAILauncher 和主应用，不使用
 codesign --deep 签名，不覆盖 Node、7zz 等第三方程序的签名。Apple 公证仍要求随包

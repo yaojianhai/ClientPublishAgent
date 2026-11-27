@@ -9,7 +9,7 @@ namespace ClientPublishAgent.Services;
 public static class PackagingVersionReader
 {
 	private static readonly Regex PatchFileNamePattern = new(
-		@"^patch_v(?<from>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))_to_v(?<to>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))\.zip$",
+		@"^(?:(?<patch>patch)|app)_v(?<from>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))_to_v(?<to>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))\.(?(patch)zip|dmg)$",
 		RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
 	public static (string CurrentVersion, string NextVersion) GetVersionsOrDefault(string outputRoot, out bool hasHistory)
