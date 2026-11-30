@@ -42,6 +42,8 @@ WarrenqAIEngine/warrenqai 数据也存放在 Contents/Resources 中，原路径�
 避免 codesign 将 LICENSE 等数据文件当作嵌套代码。请在 macOS 上验证运行时资源访问。
 
 签名时单独签名 WarrenqF1.Updater、WarrenqAILauncher 和主应用，不使用
-codesign --deep 签名。签名前会检查 Node、7zz 和包内原生动态库，汇总未签名或
-不符合分发签名要求的文件路径。此检查保留第三方文件原签名。检查失败时须更换依赖；
-如仅替换暂存目录中的文件，可直接从该目录运行 package-mac.ps1，无需重新编译。
+codesign --deep 签名。先检查 Node、7zz 和包内原生动态库的签名，保留符合分发要求的签名。
+对未签名或只有有效临时签名（ad hoc）的 7zz 和动态库，在应用临时副本中逐个补签
+Developer ID 并添加时间戳。签名损坏或已存在其他正式签名但校验不通过时停止打包。
+Node 可执行文件及 .node 扩展只做校验。只调整依赖时，可直接从已有暂存目录运行
+package-mac.ps1。公证完成后应在 Mac 上验证主应用、更新器和 AI 启动。

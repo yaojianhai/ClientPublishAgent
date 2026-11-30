@@ -135,15 +135,48 @@ function Sign-OwnMacCode {
 	Invoke-NativeCommand -Name 'codesign' -Arguments @('--force', '--options', 'runtime', '--timestamp', '--sign', $Identity, $AppBundle)
 }
 
-function Assert-MacBundledNativeSignatures {
+function Get-MacSupplementalSigningMode {
+	param([Parameter(Mandatory)][string]$Path)
+
+	$PSNativeCommandUseErrorActionPreference = $false
+	$archOutput = & lipo -archs $Path 2>&1
+	if ($LASTEXITCODE -ne 0) { throw "无法识别 Mach-O 架构：$($archOutput -join '; ')" }
+	$architectures = ($archOutput -join ' ').Trim() -split '\s+'
+	if (-not $architectures[0]) { throw '未找到 Mach-O 架构。' }
+
+	$replaceAdHoc = $false
+	foreach ($architecture in $architectures) {
+		$display = & codesign --display --verbose=4 --architecture $architecture $Path 2>&1
+		$displayExit = $LASTEXITCODE
+		$details = $display -join [Environment]::NewLine
+		if ($displayExit -ne 0 -and $details -match '(?m)(?:^|: )code object is not signed at all\r?$') { continue }
+		if ($displayExit -ne 0 -or $details -notmatch '(?m)^Signature=adhoc\s*$' -or $details -match '(?m)^Authority=') {
+			throw "无法确认 $architecture 为未签名或临时签名，保留现有签名。"
+		}
+
+		$verification = & codesign --verify --strict --architecture $architecture $Path 2>&1
+		if ($LASTEXITCODE -ne 0) {
+			throw "$architecture 临时签名完整性检查失败：$($verification -join '; ')"
+		}
+		$replaceAdHoc = $true
+	}
+
+	if ($replaceAdHoc) { return 'ReplaceAdHoc' }
+	return 'SignUnsigned'
+}
+
+function Initialize-MacBundledNativeSignatures {
 	param(
 		[Parameter(Mandatory)][string]$AppBundle,
-		[Parameter(Mandatory)][string]$MacOsDirectory
+		[Parameter(Mandatory)][string]$MacOsDirectory,
+		[Parameter(Mandatory)][string]$Identity
 	)
 	$PSNativeCommandUseErrorActionPreference = $false
+	$nodeExecutable = Join-Path $MacOsDirectory 'WarrenqAIEngine/node/node'
+	$sevenZipExecutable = Join-Path $MacOsDirectory 'WarrenqAIEngine/7zz'
 	$thirdPartyTools = @(
-		(Join-Path $MacOsDirectory 'WarrenqAIEngine/7zz'),
-		(Join-Path $MacOsDirectory 'WarrenqAIEngine/node/node')
+		$sevenZipExecutable,
+		$nodeExecutable
 	)
 	$nativeFiles = @(
 		$thirdPartyTools
@@ -160,17 +193,40 @@ function Assert-MacBundledNativeSignatures {
 	)
 
 	$developerIdRequirement = 'anchor apple or (anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists)'
+	$signingCandidates = [Collections.Generic.List[object]]::new()
 	$failures = @(
 		foreach ($file in $nativeFiles) {
 			$diagnostic = & codesign --verify --strict --all-architectures -R "=$developerIdRequirement" $file 2>&1
 			if ($LASTEXITCODE -eq 0) { continue }
 			$relativePath = [IO.Path]::GetRelativePath($AppBundle, $file)
-			"{0}：{1}" -f $relativePath, (($diagnostic | ForEach-Object { ([string]$_).Replace($file + ': ', '') }) -join '; ')
+			$details = ($diagnostic | ForEach-Object { ([string]$_).Replace($file + ': ', '') }) -join '; '
+			if ($file -eq $nodeExecutable -or $file.EndsWith('.node', [StringComparison]::OrdinalIgnoreCase)) {
+				"${relativePath}：保留 Node 原签名，请提供可用于分发的版本。$details"
+				continue
+			}
+
+			try {
+				$mode = Get-MacSupplementalSigningMode -Path $file
+				$signingCandidates.Add([pscustomobject]@{ Path = $file; RelativePath = $relativePath; Mode = $mode })
+			}
+			catch {
+				"${relativePath}：$($_.Exception.Message) $details"
+			}
 		}
 	)
 	if ($failures.Count -gt 0) {
 		throw ("第三方原生组件签名检查失败（{0} 项），已停止打包。请提供可用于 macOS 分发的依赖。{1}- {2}" -f
 			$failures.Count, [Environment]::NewLine, ($failures -join ([Environment]::NewLine + '- ')))
+	}
+
+	foreach ($candidate in $signingCandidates) {
+		Write-Host "补签 macOS 原生组件：$($candidate.RelativePath)"
+		$arguments = @('--timestamp', '--sign', $Identity)
+		if ($candidate.Mode -eq 'ReplaceAdHoc') { $arguments += '--force' }
+		if ($candidate.Path -eq $sevenZipExecutable) { $arguments += @('--options', 'runtime') }
+		$arguments += $candidate.Path
+		Invoke-NativeCommand -Name 'codesign' -Arguments $arguments
+		Invoke-NativeCommand -Name 'codesign' -Arguments @('--verify', '--strict', '--all-architectures', '-R', "=$developerIdRequirement", $candidate.Path)
 	}
 }
 
@@ -340,7 +396,7 @@ try {
 	Invoke-NativeCommand -Name "xattr" -Arguments @("-cr", $appBundle)
 
 	if ($hasSigningIdentity) {
-		Assert-MacBundledNativeSignatures -AppBundle $appBundle -MacOsDirectory $macOsDirectory
+		Initialize-MacBundledNativeSignatures -AppBundle $appBundle -MacOsDirectory $macOsDirectory -Identity $SigningIdentity
 		Write-Host "使用 Developer ID 身份签名 macOS 应用：$SigningIdentity"
 		Sign-OwnMacCode -MacOsDirectory $macOsDirectory -AppBundle $appBundle -Identity $SigningIdentity
 		Invoke-NativeCommand -Name "codesign" -Arguments @("--verify", "--deep", "--strict", $appBundle)
