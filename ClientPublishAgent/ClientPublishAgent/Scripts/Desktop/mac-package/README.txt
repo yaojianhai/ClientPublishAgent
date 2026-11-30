@@ -39,7 +39,9 @@ Contents/MacOS/Addin/Office 为指向它的相对符号链接，原运行时路�
 这样避免 codesign 将 9.4.0-develop 等资源目录误认为嵌套代码包。发布目录及
 升级差分包的目录结构不变。DMG 使用 ditto 复制应用以保留符号链接和签名。
 WarrenqAIEngine/warrenqai 数据也存放在 Contents/Resources 中，原路径使用相对符号链接，
-避免 codesign 将 LICENSE 等数据文件当作嵌套代码。请在 macOS 上验证运行时资源访问。
+避免 codesign 将 LICENSE 等数据文件当作嵌套代码。签名安装包还会把更新配置、版本清单、
+托管程序集及其他发布资源移至 Contents/Resources/PublishedFiles，并在原位置保留
+相对符号链接。原生可执行文件和库保留原来的加载路径。资源迁移仅发生在 .app 的临时副本中。
 
 签名时单独签名 WarrenqF1.Updater、WarrenqAILauncher 和主应用，不使用
 codesign --deep 签名。先检查 Node、7zz 和包内原生动态库的签名，保留符合分发要求的签名。

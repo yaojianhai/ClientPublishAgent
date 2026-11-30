@@ -339,6 +339,9 @@ try {
 		Copy-Item -Destination $macOsDirectory -Recurse -Force
 	Move-MacOfficeResources -MacOsDirectory $macOsDirectory -ResourcesDirectory $resourcesDirectory
 	Move-MacAiResources -MacOsDirectory $macOsDirectory -ResourcesDirectory $resourcesDirectory
+	if ($hasSigningIdentity) {
+		Move-MacPublishedResources -MacOsDirectory $macOsDirectory -ResourcesDirectory $resourcesDirectory
+	}
 	Copy-Item -LiteralPath $iconFile -Destination (Join-Path $resourcesDirectory "warrenq.icns") -Force
 
 	$infoPlist = @"
