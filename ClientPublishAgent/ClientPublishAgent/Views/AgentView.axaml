@@ -290,7 +290,6 @@
                                                         <TextBlock Grid.Column="1" Text="{Binding DecisionText}" Classes="muted" FontSize="12" />
                                                     </Grid>
                                                     <StackPanel IsVisible="{Binding IsPendingApproval}" Spacing="8">
-                                                        <TextBlock Text="{x:Static r:ChatText.ToolRequest}" Classes="muted" />
                                                         <Expander Header="{x:Static r:ChatText.ToolDetails}" HorizontalAlignment="Stretch">
                                                             <SelectableTextBlock Text="{Binding Text}" TextWrapping="Wrap" FontFamily="Cascadia Code,Consolas,monospace" FontSize="12" Margin="0,8" />
                                                         </Expander>
@@ -319,7 +318,7 @@
                             </ItemsControl>
                             <StackPanel IsVisible="{Binding IsBusy}" Orientation="Horizontal" Spacing="10" Margin="12,8">
                                 <ProgressBar IsIndeterminate="True" Width="28" Height="4" VerticalAlignment="Center" />
-                                <TextBlock Text="{x:Static r:ChatText.Thinking}" Classes="muted" />
+                                <TextBlock Text="{Binding Status}" Classes="muted" TextWrapping="Wrap" />
                             </StackPanel>
                         </StackPanel>
                     </ScrollViewer>
@@ -379,7 +378,7 @@
             </Border>
         </Grid>
         <Border Grid.Row="1" BorderBrush="{DynamicResource ChatBorderBrush}" BorderThickness="0,1,0,0" Padding="14,6">
-            <TextBlock Text="{Binding Status}" Classes="muted" TextWrapping="Wrap" FontSize="12" />
+            <TextBlock Text="{Binding Status}" IsVisible="{Binding !IsBusy}" Classes="muted" TextWrapping="Wrap" FontSize="12" />
         </Border>
     </Grid>
 </UserControl>

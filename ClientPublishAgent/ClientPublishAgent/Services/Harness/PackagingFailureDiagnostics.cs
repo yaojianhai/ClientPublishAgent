@@ -36,7 +36,9 @@ internal static class PackagingFailureDiagnostics
 			signals.Add("The artifact API token was not set in the packaging process; do not disclose the token.");
 		if (Contains("permission denied") || Contains("access is denied") || Contains("权限不足"))
 			signals.Add("A permission error was reported; inspect the local log for the affected operation.");
-		if (Contains("bundle format unrecognized") || Contains("code object is not signed") || Contains("errSecInternalComponent") ||
+		if (Contains("第三方原生组件签名检查失败"))
+			signals.Add("Bundled third-party native components failed signature checks before notarization; inspect the local list of affected components.");
+		else if (Contains("bundle format unrecognized") || Contains("code object is not signed") || Contains("errSecInternalComponent") ||
 			Contains("命令执行失败：codesign") || Contains("codesign failed"))
 			signals.Add("macOS code signing failed; inspect the local codesign error and signing configuration.");
 		if (Contains("Apple 公证连接超时") || (Contains("Apple 公证提交失败") && Contains("HTTPClientError.connectTimeout")))

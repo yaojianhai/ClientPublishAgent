@@ -28,6 +28,12 @@ try
     Environment.SetEnvironmentVariable(keyName, "local-test-key");
     await using var model = new FakeModel();
     var output = new ConcurrentQueue<string>();
+    if (args.Contains("--agent-execution-flow", StringComparer.Ordinal))
+    {
+        await CheckAgentExecutionFlowAsync(model, root, keyName, ct);
+        model.AssertHealthy();
+        return;
+    }
     if (args.Contains("--script-manager", StringComparer.Ordinal))
     {
         CheckScriptManager();
@@ -523,6 +529,65 @@ finally
             else File.Delete(configPath);
         }
         Console.WriteLine("Manual packaging default version checks passed.");
+    }
+
+    static async Task CheckAgentExecutionFlowAsync(FakeModel model, string root, string keyName, CancellationToken token)
+    {
+        var profile = new AgentProfile { WorkspaceRoot = root, Files = true };
+        using var workspace = new HarnessWorkspace(new HarnessSettings(model.Endpoint, "fake-model", keyName, root, profile), _ => { });
+        await workspace.InitializeAsync(token);
+
+        model.EnqueueText("我会先准备，然后创建文件。");
+        model.EnqueueTool("write_workspace_file", new { path = "executed.txt", content = "从工具真正写入" }, "我现在会创建文件。");
+        var visible = new StringBuilder();
+        var pending = await workspace.SendAsync("直接创建文件 executed.txt", text => visible.Append(text), token);
+        var approval = pending.Approvals.Single();
+        var path = Path.Combine(root, "executed.txt");
+        Check(pending.Text.Length == 0 && visible.Length == 0 && !File.Exists(path) && model.Requests.Count == 2,
+            "a plan-only answer gets one execution retry and tool preambles do not enter the reply");
+        using (var request = JsonDocument.Parse(model.Requests.Last()))
+        {
+            var messages = request.RootElement.GetProperty("messages").EnumerateArray().ToArray();
+            Check(messages.Count(message => message.GetProperty("role").GetString() == "user" &&
+                message.GetProperty("content").ToString().Contains("executed.txt")) == 1,
+                "the execution retry reuses the user's request without duplicating it");
+        }
+
+        model.EnqueueText("已创建 executed.txt。");
+        var completed = await workspace.DecideAsync(approval.Id, true, text => visible.Append(text), token);
+        Check(completed.Approvals.Count == 0 && visible.ToString() == "已创建 executed.txt。" &&
+            await File.ReadAllTextAsync(path, token) == "从工具真正写入",
+            "approval executes a real write and shows only the confirmed result");
+
+        var requests = model.Requests.Count;
+        model.EnqueueText("SHA-256 可以校验文件内容是否变化。");
+        var answer = await workspace.SendAsync("SHA-256 有什么作用？", cancellationToken: token);
+        Check(answer.Text.StartsWith("SHA-256") && model.Requests.Count == requests + 1, "a normal answer uses one request");
+
+        requests = model.Requests.Count;
+        model.EnqueueText("我会创建文件。");
+        model.EnqueueText("我将开始写入。");
+        var stalled = await workspace.SendAsync("直接创建另一个文件", cancellationToken: token);
+        Check(stalled.Text.Length == 0 && stalled.Notice?.Contains("操作尚未执行") == true &&
+            model.Requests.Count == requests + 2, "repeated promises stop after one retry and report no execution");
+
+        await workspace.SetModeAsync("plan", token);
+        requests = model.Requests.Count;
+        model.EnqueueText("我会先确认要创建的目录。");
+        var plan = await workspace.SendAsync("直接创建一个文件", cancellationToken: token);
+        Check(plan.Text.StartsWith("我会") && plan.Approvals.Count == 0 && model.Requests.Count == requests + 1,
+            "planning mode never retries a reply as an execution request");
+
+        using var chatOnly = new HarnessWorkspace(
+            new HarnessSettings(model.Endpoint, "fake-model", keyName, root, profile with { Files = false }), _ => { });
+        await chatOnly.InitializeAsync(token);
+        requests = model.Requests.Count;
+        model.EnqueueText("我会创建文件。");
+        var disabled = await chatOnly.SendAsync("直接创建文件 disabled.txt", cancellationToken: token);
+        Check(disabled.Text.Length == 0 && disabled.Notice?.Contains("未启用执行工具") == true &&
+            model.Requests.Count == requests + 1 && !File.Exists(Path.Combine(root, "disabled.txt")),
+            "missing permissions produce a concrete blocker without another model request");
+        Console.WriteLine("Agent execution and concise reply checks passed.");
     }
 
     static async Task CheckAgentLatestPackagingAsync(FakeModel model, string root, string keyName, CancellationToken token)
@@ -2793,11 +2858,13 @@ sealed class FakeModel : IAsyncDisposable
         var delta = new { role = "assistant", tool_calls = new[] { new { index = 0, id = "call_" + Guid.NewGuid().ToString("N"), type = "function", function = new { name = "run_packaging_task", arguments = JsonSerializer.Serialize(new { task = "upgrade", currentVersion = "1.0.0", nextVersion = "1.0.1", ossHost = "" }) } } } };
         replies.Enqueue([Chunk(delta, null), Chunk(new { }, "tool_calls"), "data: [DONE]\n\n"]);
     }
-    public void EnqueueTool(string name, object arguments)
+    public void EnqueueTool(string name, object arguments, string? preamble = null)
     {
         var delta = new { role = "assistant", tool_calls = new[] { new { index = 0, id = "call_" + Guid.NewGuid().ToString("N"),
             type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments) } } } };
-        replies.Enqueue([Chunk(delta, null), Chunk(new { }, "tool_calls"), "data: [DONE]\n\n"]);
+        replies.Enqueue(preamble is null
+            ? [Chunk(delta, null), Chunk(new { }, "tool_calls"), "data: [DONE]\n\n"]
+            : [Chunk(new { role = "assistant", content = preamble }, null), Chunk(delta, null), Chunk(new { }, "tool_calls"), "data: [DONE]\n\n"]);
     }
     public void EnqueueTools(params (string Name, object Arguments)[] calls)
     {

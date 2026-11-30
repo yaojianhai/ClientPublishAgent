@@ -135,6 +135,45 @@ function Sign-OwnMacCode {
 	Invoke-NativeCommand -Name 'codesign' -Arguments @('--force', '--options', 'runtime', '--timestamp', '--sign', $Identity, $AppBundle)
 }
 
+function Assert-MacBundledNativeSignatures {
+	param(
+		[Parameter(Mandatory)][string]$AppBundle,
+		[Parameter(Mandatory)][string]$MacOsDirectory
+	)
+	$PSNativeCommandUseErrorActionPreference = $false
+	$thirdPartyTools = @(
+		(Join-Path $MacOsDirectory 'WarrenqAIEngine/7zz'),
+		(Join-Path $MacOsDirectory 'WarrenqAIEngine/node/node')
+	)
+	$nativeFiles = @(
+		$thirdPartyTools
+		foreach ($library in Get-ChildItem -LiteralPath (Join-Path $AppBundle 'Contents') -File -Recurse -Force) {
+			if ($library.Extension -notin @('.dylib', '.so', '.node')) { continue }
+			if ($library.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+			if ($library.Extension -ne '.dylib') {
+				$fileType = & file -b -- $library.FullName
+				if ($LASTEXITCODE -ne 0) { throw "无法识别原生组件类型：$($library.FullName)" }
+				if (($fileType -join ' ') -notmatch '^Mach-O') { continue }
+			}
+			$library.FullName
+		}
+	)
+
+	$developerIdRequirement = 'anchor apple or (anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists)'
+	$failures = @(
+		foreach ($file in $nativeFiles) {
+			$diagnostic = & codesign --verify --strict --all-architectures -R "=$developerIdRequirement" $file 2>&1
+			if ($LASTEXITCODE -eq 0) { continue }
+			$relativePath = [IO.Path]::GetRelativePath($AppBundle, $file)
+			"{0}：{1}" -f $relativePath, (($diagnostic | ForEach-Object { ([string]$_).Replace($file + ': ', '') }) -join '; ')
+		}
+	)
+	if ($failures.Count -gt 0) {
+		throw ("第三方原生组件签名检查失败（{0} 项），已停止打包。请提供可用于 macOS 分发的依赖。{1}- {2}" -f
+			$failures.Count, [Environment]::NewLine, ($failures -join ([Environment]::NewLine + '- ')))
+	}
+}
+
 function Set-ExecutablePermission {
 	param(
 		[Parameter(Mandatory)]
@@ -162,7 +201,7 @@ foreach ($command in "uname", "chmod", "hdiutil", "lipo", "xattr", "ln", "SetFil
 	Test-RequiredCommand -Name $command
 }
 if ($hasSigningIdentity) {
-	foreach ($command in "codesign", "xcrun") {
+	foreach ($command in "codesign", "xcrun", "file") {
 		Test-RequiredCommand -Name $command
 	}
 }
@@ -300,8 +339,8 @@ try {
 
 	Invoke-NativeCommand -Name "xattr" -Arguments @("-cr", $appBundle)
 
-	if (-not [string]::IsNullOrWhiteSpace($SigningIdentity)) {
-		Test-RequiredCommand -Name "codesign"
+	if ($hasSigningIdentity) {
+		Assert-MacBundledNativeSignatures -AppBundle $appBundle -MacOsDirectory $macOsDirectory
 		Write-Host "使用 Developer ID 身份签名 macOS 应用：$SigningIdentity"
 		Sign-OwnMacCode -MacOsDirectory $macOsDirectory -AppBundle $appBundle -Identity $SigningIdentity
 		Invoke-NativeCommand -Name "codesign" -Arguments @("--verify", "--deep", "--strict", $appBundle)

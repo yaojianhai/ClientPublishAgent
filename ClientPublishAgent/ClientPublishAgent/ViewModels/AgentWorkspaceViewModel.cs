@@ -30,6 +30,8 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 	private long _scriptInputRequestVersion;
 	private readonly StringBuilder _transcript = new();
 	private readonly StringBuilder _localLog = new();
+	private readonly StringBuilder _assistantPreview = new();
+	private IDisposable? _taskLogRefresh;
 	public Func<DesktopPackagingOptions>? DesktopPackagingOptionsProvider { get; set; }
 	private ChatEntryViewModel? _assistantEntry;
 	public ObservableCollection<ChatEntryViewModel> ChatItems { get; } = [];
@@ -441,11 +443,13 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 	private void ScriptInputAvailabilityChanged(bool available) => Dispatcher.UIThread.Invoke(() =>
 	{
 		IsScriptInputAvailable = available;
+		if (available && IsBusy) Status = "正在执行工具…";
 		if (!available) { ScriptInput = ""; IsScriptInteractionExpanded = false; }
 	});
 	private void ScriptInputRequested() => Dispatcher.UIThread.Invoke(() =>
 	{
 		_scriptInputRequestVersion++;
+		FlushTaskLog();
 		if (IsScriptInputAvailable) IsScriptInteractionExpanded = true;
 	});
 
@@ -471,7 +475,8 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 		var userMessage = new ChatEntryViewModel(this, "user", ChatText.You, workspace.RedactLocal(message));
 		ChatItems.Add(userMessage);
 		_assistantEntry = null;
-		AppendTranscript($"\n\n你：{message}\n\nAgent：");
+		_assistantPreview.Clear();
+		AppendTranscript($"\n\n你：{message}");
 		if (_needsInitialTitle && _current is not null)
 		{
 			var title = workspace.RedactLocal(message).ReplaceLineEndings(" ").Trim();
@@ -504,7 +509,7 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 			}
 			if (!sessionSaved) return;
 		}
-		await RunAsync(() => workspace.SendAsync(message, StreamText));
+		await RunAsync(() => workspace.SendAsync(message, StreamText, discardPreview: DiscardPreview));
 	}
 	[RelayCommand]
 	private Task ApproveAsync() => DecideAsync(true);
@@ -531,8 +536,12 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 		SelectedApproval = Approvals.FirstOrDefault();
 		HasApproval = Approvals.Count > 0;
 		_assistantEntry = null;
-		AppendTranscript($"\n\n[{entry.DecisionText}：{approval.Task}]\nAgent：");
-		await RunAsync(() => session ? _workspace.ApproveSessionAsync(approval.Id, StreamText) : _workspace.DecideAsync(approval.Id, approved, StreamText));
+		_assistantPreview.Clear();
+		AppendTranscript($"\n\n[{entry.DecisionText}：{approval.Task}]");
+		await RunAsync(() => session
+			? _workspace.ApproveSessionAsync(approval.Id, StreamText, discardPreview: DiscardPreview)
+			: _workspace.DecideAsync(approval.Id, approved, StreamText, discardPreview: DiscardPreview),
+			executingApproval: approved && !HasApproval);
 	}
 
 	[RelayCommand]
@@ -563,16 +572,19 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 		if (entry is not null) await DecideCardAsync(entry, approved, false);
 	}
 
-	private async Task RunAsync(Func<Task<HarnessResult>> action)
+	private async Task RunAsync(Func<Task<HarnessResult>> action, bool executingApproval = false)
 	{
 		IsBusy = true;
-		Status = "Agent 正在处理；可取消任务";
+		Status = executingApproval ? "正在处理已批准的操作…" : "正在回复…";
 		try
 		{
 			var running = action();
 			SessionApprovalEnabled = _workspace?.ApproveForSession == true;
 			_operation = running;
 			var result = await running;
+			CommitReply(result.Text);
+			if (result.Notice is { } notice && result.Approvals.Count == 0)
+				AppendConversation(notice);
 			_restoredUnresolved = false;
 			Approvals.Clear();
 			foreach (var approval in result.Approvals)
@@ -580,15 +592,15 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 				Approvals.Add(approval);
 				if (!ChatItems.Any(c => c.Approval?.Id == approval.Id))
 					ChatItems.Add(new ChatEntryViewModel(this, "approval", approval.Task,
-						_workspace!.RedactLocal(string.Format(ChatText.Parameters, approval.PublishRootDirectory, approval.CurrentVersion,
-							approval.NextVersion, approval.OssHost, approval.Details)), approval));
+						_workspace!.RedactLocal(FormatApprovalDetails(approval)), approval));
 			}
 			SelectedApproval = Approvals.Count > 0 ? Approvals[0] : null;
 			HasApproval = Approvals.Count > 0;
-			Status = HasApproval ? "等待逐项人工审批" : "Agent 已完成当前轮次";
+			Status = result.Notice ?? (HasApproval ? $"等待审批（{Approvals.Count} 项）" : "已回复");
 		}
 		catch (OperationCanceledException)
 		{
+			DiscardPreview();
 			_restoredUnresolved = true;
 			ExpireApprovalCards();
 			Approvals.Clear(); SelectedApproval = null; HasApproval = false;
@@ -597,6 +609,7 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 		}
 		catch (Exception ex)
 		{
+			DiscardPreview();
 			ExpireApprovalCards();
 			Approvals.Clear(); SelectedApproval = null; HasApproval = false;
 			Status = $"Agent 任务失败：{ex.Message}。请断开并重新创建会话。";
@@ -659,6 +672,7 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 		if (_needsInitialTitle && !ChatItems.Any(c => c.Role == "user")) return;
 		if (!RequireStore()) throw new InvalidOperationException(Status);
 		var state = await _workspace.SerializeAsync();
+		if (_taskLogRefresh is not null) FlushTaskLog();
 		var unsafeState = _workspace.State != HarnessState.Ready || _restoredUnresolved || _workspace.HasBackgroundWork;
 		var transcript = _workspace.RedactLocal(_transcript.ToString());
 		var log = _workspace.RedactLocal(_localLog.ToString());
@@ -709,19 +723,49 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 
 	private void StreamText(string text) => Dispatcher.UIThread.Invoke(() =>
 	{
+		_assistantPreview.Append(text);
+		ShowAssistantText(_assistantPreview.ToString());
+	});
+	private void ShowAssistantText(string text)
+	{
 		if (_assistantEntry is null)
 		{
-			_assistantEntry = new ChatEntryViewModel(this, "assistant", ChatText.Agent, "");
+			_assistantEntry = new ChatEntryViewModel(this, "assistant", ChatText.Agent, _workspace?.RedactLocal(text) ?? text);
 			ChatItems.Add(_assistantEntry);
 		}
-		_assistantEntry.Text = _workspace?.RedactLocal(_assistantEntry.Text + text) ?? (_assistantEntry.Text + text);
-		AppendTranscript(text);
+		else _assistantEntry.Text = _workspace?.RedactLocal(text) ?? text;
+	}
+	private void CommitReply(string text)
+	{
+		if (string.IsNullOrWhiteSpace(text)) DiscardPreview();
+		else
+		{
+			ShowAssistantText(text);
+			AppendTranscript("\n\nAgent：" + text);
+			_assistantPreview.Clear();
+			_assistantEntry = null;
+		}
+	}
+	private void DiscardPreview() => Dispatcher.UIThread.Invoke(() =>
+	{
+		if (_assistantEntry is not null) ChatItems.Remove(_assistantEntry);
+		_assistantEntry = null;
+		_assistantPreview.Clear();
 	});
+	private static string FormatApprovalDetails(HarnessApproval approval)
+	{
+		var lines = new List<string>();
+		if (!string.IsNullOrWhiteSpace(approval.PublishRootDirectory)) lines.Add($"目录：{approval.PublishRootDirectory}");
+		if (!string.IsNullOrWhiteSpace(approval.CurrentVersion)) lines.Add($"版本：{approval.CurrentVersion} → {approval.NextVersion}");
+		if (!string.IsNullOrWhiteSpace(approval.OssHost)) lines.Add($"地址：{approval.OssHost}");
+		if (!string.IsNullOrWhiteSpace(approval.Details)) lines.Add(approval.Details);
+		return string.Join(Environment.NewLine, lines);
+	}
 	private void AppendConversation(string text)
 	{
 		_assistantEntry = null;
 		ChatItems.Add(new ChatEntryViewModel(this, "notice", ChatText.Notice, _workspace?.RedactLocal(text.Trim()) ?? text.Trim()));
-		AppendTranscript(text);
+		AppendTranscript("\n\n" + text.Trim());
 	}
 	private void ExpireApprovalCards()
 	{
@@ -735,6 +779,12 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 	private void AppendTaskLog(string line)
 	{
 		_localLog.Append(line).AppendLine();
+		_taskLogRefresh ??= DispatcherTimer.RunOnce(FlushTaskLog, TimeSpan.FromMilliseconds(80), DispatcherPriority.Background);
+	}
+	private void FlushTaskLog()
+	{
+		_taskLogRefresh?.Dispose();
+		_taskLogRefresh = null;
 		var redacted = _workspace?.RedactLocal(_localLog.ToString()) ?? _localLog.ToString();
 		_localLog.Clear().Append(redacted);
 		TaskLog = TrimLog(redacted);
