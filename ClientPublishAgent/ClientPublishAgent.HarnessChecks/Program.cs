@@ -72,9 +72,10 @@ try
         await CheckAgentPackagingUiAsync(root, ct);
         return;
     }
-    if (args.Contains("--packaging-ui", StringComparer.Ordinal))
+    var checkVersionInputs = args.Contains("--packaging-version-ui", StringComparer.Ordinal);
+    if (checkVersionInputs || args.Contains("--packaging-ui", StringComparer.Ordinal))
     {
-        await CheckPackagingUiAsync(ct);
+        await CheckPackagingUiAsync(ct, checkVersionInputs);
         return;
     }
     if (args.Contains("--mac-signing-settings", StringComparer.Ordinal))
@@ -329,7 +330,7 @@ finally
         Console.WriteLine("Agent packaging UI configuration checks passed.");
     }
 
-    static async Task CheckPackagingUiAsync(CancellationToken ct)
+    static async Task CheckPackagingUiAsync(CancellationToken ct, bool checkVersionInputs)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -350,12 +351,30 @@ finally
                     MainWindow? window = null;
                     try
                     {
-                        window = new MainWindow { ShowInTaskbar = false };
+                        window = new MainWindow { ShowInTaskbar = false, DataContext = new MainViewModel() };
+                        var tabs = window.FindControl<TabControl>("MainTabs")!;
+                        if (checkVersionInputs)
+                        {
+                            var manualTab = tabs.Items.OfType<TabItem>().Single(item => item.Content is MainView);
+                            tabs.SelectedItem = manualTab;
+                            window.Show();
+                            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                            var manual = (MainView)manualTab.Content!;
+                            var manualModel = (MainViewModel)manual.DataContext!;
+                            var currentVersion = manual.FindControl<TextBox>("CurrentVersionInput")!;
+                            var nextVersion = manual.FindControl<TextBox>("NextVersionInput")!;
+                            Check(!currentVersion.IsReadOnly && !nextVersion.IsReadOnly, "both manual version inputs are editable");
+                            currentVersion.SetCurrentValue(TextBox.TextProperty, "2.3.4");
+                            nextVersion.SetCurrentValue(TextBox.TextProperty, "2.3.7");
+                            Check(manualModel.CurrentVersion == "2.3.4" && manualModel.NextVersion == "2.3.7",
+                                "manual version edits reach the packaging view model");
+                            completion.TrySetResult();
+                            return;
+                        }
                         Check(window.Icon is not null, "main window loads the cross-platform native PNG window icon");
                         var logo = window.FindControl<Avalonia.Svg.Skia.Svg>("ApplicationLogo");
                         Check(logo is not null && logo.Width == 36 && logo.Height == 36 && logo.Path == "/Assets/ai.svg",
                             "main window displays the ai.svg title logo at 36 by 36");
-                        var tabs = window.FindControl<TabControl>("MainTabs")!;
                         var tab = tabs.Items.OfType<TabItem>().Single(item => Equals(item.Header, "打包目录配置"));
                         Check(tab.Content is PackagingPathsView, "main window uses shared packaging paths view");
                         tabs.SelectedItem = tab;
@@ -381,7 +400,7 @@ finally
         thread.Start();
         await completion.Task.WaitAsync(ct);
         thread.Join();
-        Console.WriteLine("Packaging window visibility checks passed.");
+        Console.WriteLine(checkVersionInputs ? "Manual version input checks passed." : "Packaging window visibility checks passed.");
     }
 
     static async Task CheckMacSigningSettingsAsync(string root)
@@ -490,11 +509,11 @@ finally
                 NativeHost.Windows => "win-x64", NativeHost.MacOS => "osx-x64", _ => "linux-x64"
             };
             var patchDirectory = Path.Combine(TaskCatalog.Host == NativeHost.Windows ? outputRoot : Path.Combine(outputRoot, runtime), "OutputPatchPackage");
-            await CheckVersionsAsync("1.0.0", "1.0.1", "manual packaging defaults when patch directory is missing");
+            await CheckVersionsAsync("1.0.0", "1.0.0", "manual packaging defaults when patch directory is missing");
             Directory.CreateDirectory(patchDirectory);
-            await CheckVersionsAsync("1.0.0", "1.0.1", "manual packaging defaults when patch directory is empty");
+            await CheckVersionsAsync("1.0.0", "1.0.0", "manual packaging defaults when patch directory is empty");
             await File.WriteAllTextAsync(Path.Combine(patchDirectory, "unrecognized.zip"), "");
-            await CheckVersionsAsync("1.0.0", "1.0.1", "manual packaging defaults when no filename contains a version");
+            await CheckVersionsAsync("1.0.0", "1.0.0", "manual packaging defaults when no filename contains a version");
             await File.WriteAllTextAsync(Path.Combine(patchDirectory, "patch_v1.0.98_to_v1.0.99.zip"), "");
             await CheckVersionsAsync("1.0.99", "1.1.0", "manual packaging preserves historical version reading and carry");
         }

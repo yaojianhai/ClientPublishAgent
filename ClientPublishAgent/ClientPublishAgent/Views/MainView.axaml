@@ -28,9 +28,9 @@
                     <ComboBox ItemsSource="{Binding ReleaseTypes}" SelectedItem="{Binding SelectedReleaseType}" HorizontalAlignment="Stretch" />
                     <CheckBox IsChecked="{Binding PublishAot}" Content="使用 Native AOT 发布（默认开启）" />
                     <TextBlock Text="当前版本" FontWeight="SemiBold" />
-                    <TextBox Text="{Binding CurrentVersion, Mode=OneWay}" IsReadOnly="True" />
+                    <TextBox x:Name="CurrentVersionInput" Text="{Binding CurrentVersion, Mode=TwoWay}" />
                     <TextBlock Text="目标版本" FontWeight="SemiBold" />
-                    <TextBox Text="{Binding NextVersion, Mode=OneWay}" IsReadOnly="True" />
+                    <TextBox x:Name="NextVersionInput" Text="{Binding NextVersion, Mode=TwoWay}" />
                     <TextBlock Text="macOS Developer ID Application 签名身份（可选）" FontWeight="SemiBold" IsVisible="{Binding IsMacOSSelected}" />
                     <TextBox Text="{Binding SigningIdentity}" PlaceholderText="Developer ID Application: 团队名称 (TEAMID)" IsVisible="{Binding IsMacOSSelected}" />
                     <TextBlock Text="notarytool 钥匙串配置名称" FontWeight="SemiBold" IsVisible="{Binding IsMacOSSelected}" />

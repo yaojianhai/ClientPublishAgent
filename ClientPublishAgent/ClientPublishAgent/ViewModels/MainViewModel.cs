@@ -18,6 +18,7 @@ namespace ClientPublishAgent.ViewModels;
 
 public partial class MainViewModel : ViewModelBase
 {
+    private const string InitialVersion = "1.0.0";
     private readonly PowerShellTaskRunner _runner = new();
     private readonly PackagingPathsStore _pathsStore = new();
     private readonly MacSigningSettingsStore _signingSettings;
@@ -53,17 +54,17 @@ public partial class MainViewModel : ViewModelBase
         get => _selectedReleaseType;
         set => SetProperty(ref _selectedReleaseType, value);
     }
-    private string _currentVersion = "";
+    private string _currentVersion = InitialVersion;
     public string CurrentVersion
     {
         get => _currentVersion;
-        private set => SetProperty(ref _currentVersion, value);
+        set => SetProperty(ref _currentVersion, value);
     }
-    private string _nextVersion = "";
+    private string _nextVersion = InitialVersion;
     public string NextVersion
     {
         get => _nextVersion;
-        private set => SetProperty(ref _nextVersion, value);
+        set => SetProperty(ref _nextVersion, value);
     }
     private string _versionSourceStatus = "";
     public string VersionSourceStatus
@@ -182,8 +183,7 @@ public partial class MainViewModel : ViewModelBase
     {
         if (!TryGetPluginSelection(out var plugin, out var runtime, out var reason))
         {
-            CurrentVersion = "";
-            NextVersion = "";
+            CurrentVersion = NextVersion = InitialVersion;
             VersionSourceStatus = reason;
             return;
         }
@@ -191,24 +191,17 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             var outputRoot = TaskCatalog.GetDesktopOutputRoot(plugin, DesktopScriptsDirectory, runtime);
-            var versions = PackagingVersionReader.GetVersionsOrDefault(outputRoot, out var hasHistory);
-            if (!hasHistory)
-            {
-                CurrentVersion = versions.CurrentVersion;
-                NextVersion = versions.NextVersion;
-                VersionSourceStatus = "未找到历史增量包，使用初始版本 1.0.0，下次版本 1.0.1。";
-                return;
-            }
-
-            CurrentVersion = versions.CurrentVersion;
-            NextVersion = versions.NextVersion;
-            VersionSourceStatus = "已从最近输出的增量包自动读取当前版本，并计算下次版本。";
+            var versions = PackagingVersionReader.GetLatestPatchVersions(outputRoot);
+            CurrentVersion = versions?.CurrentVersion ?? InitialVersion;
+            NextVersion = versions?.NextVersion ?? InitialVersion;
+            VersionSourceStatus = versions.HasValue
+                ? "已从最近输出的升级包自动读取当前版本，并计算下次版本。"
+                : $"未找到历史升级包，当前版本和目标版本均默认为 {InitialVersion}。";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or
             InvalidDataException or ArgumentException or NotSupportedException)
         {
-            CurrentVersion = "";
-            NextVersion = "";
+            CurrentVersion = NextVersion = InitialVersion;
             VersionSourceStatus = "自动读取版本失败：" + ex.Message;
         }
     }
