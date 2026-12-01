@@ -125,14 +125,34 @@ function Sign-OwnMacCode {
 	param(
 		[Parameter(Mandatory)][string]$MacOsDirectory,
 		[Parameter(Mandatory)][string]$AppBundle,
-		[Parameter(Mandatory)][string]$Identity
+		[Parameter(Mandatory)][string]$Identity,
+		[Parameter(Mandatory)][string]$Architecture
 	)
-	foreach ($relativePath in @('update/WarrenqF1.Updater', 'WarrenqAIEngine/Launcher/WarrenqAILauncher')) {
-		$executable = Join-Path $MacOsDirectory $relativePath
+	$updater = Join-Path $MacOsDirectory 'update/WarrenqF1.Updater'
+	$launcher = Join-Path $MacOsDirectory 'WarrenqAIEngine/Launcher/WarrenqAILauncher'
+	foreach ($executable in $updater, $launcher) {
 		Invoke-NativeCommand -Name 'codesign' -Arguments @('--force', '--options', 'runtime', '--timestamp', '--sign', $Identity, $executable)
 		Invoke-NativeCommand -Name 'codesign' -Arguments @('--verify', '--strict', $executable)
 	}
+	$teamIdentifier = Get-MacSigningTeamId -Path $updater -Architecture $Architecture
+	Initialize-MacBundledNativeSignatures -AppBundle $AppBundle -MacOsDirectory $MacOsDirectory -Identity $Identity -TeamIdentifier $teamIdentifier
 	Invoke-NativeCommand -Name 'codesign' -Arguments @('--force', '--options', 'runtime', '--timestamp', '--sign', $Identity, $AppBundle)
+}
+
+function Get-MacSigningTeamId {
+	param(
+		[Parameter(Mandatory)][string]$Path,
+		[Parameter(Mandatory)][string]$Architecture
+	)
+
+	$PSNativeCommandUseErrorActionPreference = $false
+	$display = & codesign --display --verbose=4 --architecture $Architecture $Path 2>&1
+	$exitCode = $LASTEXITCODE
+	$team = [regex]::Match(($display -join [Environment]::NewLine), '(?m)^TeamIdentifier=([A-Z0-9]{10})\r?$')
+	if ($exitCode -ne 0 -or -not $team.Success) {
+		throw "无法确定本次 Developer ID 签名的 Team ID：$Path"
+	}
+	return $team.Groups[1].Value
 }
 
 function Get-MacSupplementalSigningMode {
@@ -169,7 +189,8 @@ function Initialize-MacBundledNativeSignatures {
 	param(
 		[Parameter(Mandatory)][string]$AppBundle,
 		[Parameter(Mandatory)][string]$MacOsDirectory,
-		[Parameter(Mandatory)][string]$Identity
+		[Parameter(Mandatory)][string]$Identity,
+		[Parameter(Mandatory)][ValidatePattern('^[A-Z0-9]{10}$')][string]$TeamIdentifier
 	)
 	$PSNativeCommandUseErrorActionPreference = $false
 	$nodeExecutable = Join-Path $MacOsDirectory 'WarrenqAIEngine/node/node'
@@ -192,13 +213,22 @@ function Initialize-MacBundledNativeSignatures {
 		}
 	)
 
-	$developerIdRequirement = 'anchor apple or (anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists)'
+	$developerId = 'anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+	$distributionRequirement = "anchor apple or ($developerId)"
+	$inProcessRequirement = "anchor apple or ($developerId and certificate leaf[subject.OU] = `"$TeamIdentifier`")"
+	$avaloniaLibraries = @('libAvaloniaNative.dylib', 'libSkiaSharp.dylib', 'libHarfBuzzSharp.dylib')
+	$desktopLibraries = $avaloniaLibraries + @('libonigwrap.dylib', 'libpdfium.dylib')
 	$signingCandidates = [Collections.Generic.List[object]]::new()
 	$failures = @(
 		foreach ($file in $nativeFiles) {
-			$diagnostic = & codesign --verify --strict --all-architectures -R "=$developerIdRequirement" $file 2>&1
-			if ($LASTEXITCODE -eq 0) { continue }
 			$relativePath = [IO.Path]::GetRelativePath($AppBundle, $file)
+			$libraryDirectory = [IO.Path]::GetDirectoryName($relativePath).Replace('\', '/') -creplace '/runtimes/osx(?:-x64|-arm64)?/native$', ''
+			$libraryName = [IO.Path]::GetFileName($file)
+			$inProcess = ($libraryDirectory -ceq 'Contents/MacOS' -and $libraryName -cin $desktopLibraries) -or
+				($libraryDirectory -ceq 'Contents/MacOS/update' -and $libraryName -cin $avaloniaLibraries)
+			$requirement = if ($inProcess) { $inProcessRequirement } else { $distributionRequirement }
+			$diagnostic = & codesign --verify --strict --all-architectures -R "=$requirement" $file 2>&1
+			if ($LASTEXITCODE -eq 0) { continue }
 			$details = ($diagnostic | ForEach-Object { ([string]$_).Replace($file + ': ', '') }) -join '; '
 			if ($file -eq $nodeExecutable -or $file.EndsWith('.node', [StringComparison]::OrdinalIgnoreCase)) {
 				"${relativePath}：保留 Node 原签名，请提供可用于分发的版本。$details"
@@ -206,8 +236,13 @@ function Initialize-MacBundledNativeSignatures {
 			}
 
 			try {
-				$mode = Get-MacSupplementalSigningMode -Path $file
-				$signingCandidates.Add([pscustomobject]@{ Path = $file; RelativePath = $relativePath; Mode = $mode })
+				$validVendorSignature = $false
+				if ($inProcess) {
+					& codesign --verify --strict --all-architectures -R "=$distributionRequirement" $file *> $null
+					$validVendorSignature = $LASTEXITCODE -eq 0
+				}
+				$mode = if ($validVendorSignature) { 'ReplaceVendor' } else { Get-MacSupplementalSigningMode -Path $file }
+				$signingCandidates.Add([pscustomobject]@{ Path = $file; RelativePath = $relativePath; Mode = $mode; Requirement = $requirement })
 			}
 			catch {
 				"${relativePath}：$($_.Exception.Message) $details"
@@ -220,13 +255,17 @@ function Initialize-MacBundledNativeSignatures {
 	}
 
 	foreach ($candidate in $signingCandidates) {
-		Write-Host "补签 macOS 原生组件：$($candidate.RelativePath)"
+		if ($candidate.Mode -eq 'ReplaceVendor') {
+			Write-Host "使用主程序 Team ID $TeamIdentifier 签名进程内动态库：$($candidate.RelativePath)"
+		}
+		else { Write-Host "补签 macOS 原生组件：$($candidate.RelativePath)" }
 		$arguments = @('--timestamp', '--sign', $Identity)
-		if ($candidate.Mode -eq 'ReplaceAdHoc') { $arguments += '--force' }
+		if ($candidate.Mode -ne 'SignUnsigned') { $arguments += '--force' }
+		if ($candidate.Mode -eq 'ReplaceVendor') { $arguments += '--preserve-metadata=identifier' }
 		if ($candidate.Path -eq $sevenZipExecutable) { $arguments += @('--options', 'runtime') }
 		$arguments += $candidate.Path
 		Invoke-NativeCommand -Name 'codesign' -Arguments $arguments
-		Invoke-NativeCommand -Name 'codesign' -Arguments @('--verify', '--strict', '--all-architectures', '-R', "=$developerIdRequirement", $candidate.Path)
+		Invoke-NativeCommand -Name 'codesign' -Arguments @('--verify', '--strict', '--all-architectures', '-R', "=$($candidate.Requirement)", $candidate.Path)
 	}
 }
 
@@ -399,9 +438,8 @@ try {
 	Invoke-NativeCommand -Name "xattr" -Arguments @("-cr", $appBundle)
 
 	if ($hasSigningIdentity) {
-		Initialize-MacBundledNativeSignatures -AppBundle $appBundle -MacOsDirectory $macOsDirectory -Identity $SigningIdentity
 		Write-Host "使用 Developer ID 身份签名 macOS 应用：$SigningIdentity"
-		Sign-OwnMacCode -MacOsDirectory $macOsDirectory -AppBundle $appBundle -Identity $SigningIdentity
+		Sign-OwnMacCode -MacOsDirectory $macOsDirectory -AppBundle $appBundle -Identity $SigningIdentity -Architecture $expectedArchitecture
 		Invoke-NativeCommand -Name "codesign" -Arguments @("--verify", "--deep", "--strict", $appBundle)
 
 		$notarizationArchive = Join-Path $stagingDirectory "${applicationName}-notarization.zip"

@@ -12,8 +12,20 @@ function Invoke-NativeCommand {
     param($Name, [string[]]$Arguments)
     $script:commands += ,@($Name, $Arguments)
 }
-Sign-OwnMacCode -MacOsDirectory '/app/Contents/MacOS' -AppBundle '/app' -Identity 'test identity'
-if ($script:commands.Count -ne 5) { throw 'Expected two signed and verified tools followed by the app.' }
+function Get-MacSigningTeamId {
+    param($Path, $Architecture)
+    if ((Split-Path -Leaf $Path) -ne 'WarrenqF1.Updater' -or $Architecture -ne 'x86_64') { throw 'Wrong signature identity source.' }
+    'TEAMID0001'
+}
+function Initialize-MacBundledNativeSignatures {
+    param($AppBundle, $MacOsDirectory, $Identity, $TeamIdentifier)
+    if ($TeamIdentifier -ne 'TEAMID0001') { throw 'Actual signing team not forwarded.' }
+    $script:commands += ,@('prepare native libraries', @())
+}
+Sign-OwnMacCode -MacOsDirectory '/app/Contents/MacOS' -AppBundle '/app' -Identity 'test identity' -Architecture 'x86_64'
+if ($script:commands.Count -ne 6 -or $script:commands[4][0] -ne 'prepare native libraries') {
+    throw 'Expected two signed and verified tools, native library preparation, and then the app.'
+}
 $signs = @($script:commands | Where-Object { $_[1] -contains '--sign' })
 if ($signs.Count -ne 3) { throw 'Expected three signing operations.' }
 $targets = @($signs | ForEach-Object { $_[1][-1] -replace '\\', '/' })
@@ -23,7 +35,7 @@ if ($targets[0] -ne '/app/Contents/MacOS/update/WarrenqF1.Updater' -or
 foreach ($command in $signs) {
     if ($command[1] -contains '--deep' -or $command[1] -notcontains 'runtime') { throw 'Unsafe signing options.' }
 }
-foreach ($functionName in 'Get-MacSupplementalSigningMode', 'Initialize-MacBundledNativeSignatures') {
+foreach ($functionName in 'Get-MacSigningTeamId', 'Get-MacSupplementalSigningMode', 'Initialize-MacBundledNativeSignatures') {
     $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName }, $true)
     . ([scriptblock]::Create($definition.Extent.Text))
 }
@@ -33,21 +45,35 @@ $macos = Join-Path $app 'Contents/MacOS'
 $engine = Join-Path $macos 'WarrenqAIEngine'
 $script:signatures = @{
     '7zz' = @{ x86_64 = 'Unsigned' }
-    'node' = @{ x86_64 = 'DeveloperId' }
-    'addon.node' = @{ x86_64 = 'DeveloperId' }
+    'node' = @{ x86_64 = 'Vendor' }
+    'addon.node' = @{ x86_64 = 'Vendor' }
     'libonigwrap.dylib' = @{ x86_64 = 'Unsigned' }
     'libpdfium.dylib' = @{ x86_64 = 'Unsigned' }
     'libAvaloniaNative.dylib' = @{ x86_64 = 'AdHoc'; arm64 = 'AdHoc' }
-    'libSkiaSharp.dylib' = @{ x86_64 = 'DeveloperId'; arm64 = 'DeveloperId' }
+    'libSkiaSharp.dylib' = @{ x86_64 = 'Vendor'; arm64 = 'Vendor' }
+    'libHarfBuzzSharp.dylib' = @{ x86_64 = 'DeveloperId' }
+    'update/runtimes/osx/native/libHarfBuzzSharp.dylib' = @{ x86_64 = 'Vendor' }
+    'WarrenqAIEngine/libSkiaSharp.dylib' = @{ x86_64 = 'Vendor' }
 }
 $script:thirdPartySigns = [Collections.Generic.List[object]]::new()
 $script:verifiedNames = [Collections.Generic.List[string]]::new()
+function Get-TestSignatureKey([string]$Path) {
+    $relativePath = [IO.Path]::GetRelativePath($macos, $Path).Replace('\', '/')
+    if ($script:signatures.ContainsKey($relativePath)) { return $relativePath }
+    return Split-Path -Leaf $Path
+}
 function lipo {
     $global:LASTEXITCODE = 0
-    $script:signatures[(Split-Path -Leaf $args[-1])].Keys -join ' '
+    $script:signatures[(Get-TestSignatureKey $args[-1])].Keys -join ' '
 }
 function codesign {
-    $name = Split-Path -Leaf $args[-1]
+    $global:LASTEXITCODE = 0
+    if ($args -contains '--display' -and (Split-Path -Leaf $args[-1]) -eq 'WarrenqF1.Updater') {
+        'Authority=Developer ID Application: Example'
+        'TeamIdentifier=TEAMID0001'
+        return
+    }
+    $name = Get-TestSignatureKey $args[-1]
     $slices = $script:signatures[$name]
     if ($null -eq $slices) { throw "Unexpected native component: $name" }
     $archFlag = [array]::IndexOf($args, '--architecture')
@@ -71,7 +97,10 @@ function codesign {
     if ($args -contains '-R') {
         if ($args -notcontains '--all-architectures') { throw 'Release verification must cover every slice.' }
         $script:verifiedNames.Add($name)
-        if (@($slices.Values | Where-Object { $_ -ne 'DeveloperId' }).Count -gt 0) {
+        $teamRequired = $args[[array]::IndexOf($args, '-R') + 1] -match 'subject\.OU'
+        if ($teamRequired -and $args[[array]::IndexOf($args, '-R') + 1] -notmatch 'TEAMID0001') { throw 'Wrong team requirement.' }
+        $validSignatures = if ($teamRequired) { @('DeveloperId', 'Apple') } else { @('DeveloperId', 'Vendor', 'Apple') }
+        if (@($slices.Values | Where-Object { $_ -notin $validSignatures }).Count -gt 0) {
             $global:LASTEXITCODE = 1
             'code failed to satisfy specified code requirement(s)'
         }
@@ -92,41 +121,52 @@ function file {
     else { 'ELF shared object' }
 }
 try {
-    New-Item -ItemType Directory -Path (Join-Path $engine 'node') -Force | Out-Null
-    foreach ($relative in @('libonigwrap.dylib', 'libpdfium.dylib', 'libAvaloniaNative.dylib', 'libSkiaSharp.dylib', 'addon.node', 'library.so', 'WarrenqAIEngine/7zz', 'WarrenqAIEngine/node/node')) {
+    New-Item -ItemType Directory -Path (Join-Path $engine 'node'), (Join-Path $macos 'update/runtimes/osx/native') -Force | Out-Null
+    foreach ($relative in @('libonigwrap.dylib', 'libpdfium.dylib', 'libAvaloniaNative.dylib', 'libSkiaSharp.dylib', 'libHarfBuzzSharp.dylib',
+        'update/runtimes/osx/native/libHarfBuzzSharp.dylib', 'WarrenqAIEngine/libSkiaSharp.dylib', 'addon.node', 'library.so', 'WarrenqAIEngine/7zz', 'WarrenqAIEngine/node/node')) {
         Set-Content -LiteralPath (Join-Path $macos $relative) -Value 'fixture'
     }
 
-    $params = @{ AppBundle = $app; MacOsDirectory = $macos; Identity = 'test identity' }
+    $teamIdentifier = Get-MacSigningTeamId -Path (Join-Path $macos 'update/WarrenqF1.Updater') -Architecture 'x86_64'
+    if ($teamIdentifier -ne 'TEAMID0001') { throw 'Could not read the Team ID from the signed updater.' }
+    $params = @{ AppBundle = $app; MacOsDirectory = $macos; Identity = 'test identity'; TeamIdentifier = $teamIdentifier }
     $script:signatures['libAvaloniaNative.dylib'].arm64 = 'DeveloperId'
     $script:signatures['libpdfium.dylib'].x86_64 = 'DamagedAdHoc'
     $script:signatures['node'].x86_64 = 'Unsigned'
+    $script:signatures['libSkiaSharp.dylib'].x86_64 = 'DamagedVendor'
     $message = ''
     try { Initialize-MacBundledNativeSignatures @params }
     catch { $message = $_.Exception.Message }
-    if ($message -notmatch '第三方原生组件签名检查失败（3 项）' -or $message -notmatch 'libAvaloniaNative.dylib' -or
-        $message -notmatch 'libpdfium.dylib' -or $message -notmatch '保留 Node 原签名' -or $script:thirdPartySigns.Count -ne 0) {
+    if ($message -notmatch '第三方原生组件签名检查失败（4 项）' -or $message -notmatch 'libAvaloniaNative.dylib' -or
+        $message -notmatch 'libpdfium.dylib' -or $message -notmatch 'libSkiaSharp.dylib' -or
+        $message -notmatch '保留 Node 原签名' -or $script:thirdPartySigns.Count -ne 0) {
         throw "Preflight failed to preserve conflicting or damaged signatures: $message"
     }
     $script:signatures['libAvaloniaNative.dylib'].arm64 = 'AdHoc'
     $script:signatures['libpdfium.dylib'].x86_64 = 'Unsigned'
-    $script:signatures['node'].x86_64 = 'DeveloperId'
+    $script:signatures['node'].x86_64 = 'Vendor'
+    $script:signatures['libSkiaSharp.dylib'].x86_64 = 'Vendor'
     $script:verifiedNames.Clear()
     Initialize-MacBundledNativeSignatures @params
 
     $signedNames = $script:thirdPartySigns.Name
-    if ($signedNames.Count -ne 4 -or @('libonigwrap.dylib','libpdfium.dylib','libAvaloniaNative.dylib','7zz' | Where-Object { $_ -notin $signedNames }).Count) {
+    $vendorLibraries = @('libSkiaSharp.dylib', 'update/runtimes/osx/native/libHarfBuzzSharp.dylib')
+    $expected = @('libonigwrap.dylib', 'libpdfium.dylib', 'libAvaloniaNative.dylib', '7zz') + $vendorLibraries
+    if ($signedNames.Count -ne $expected.Count -or @($expected | Where-Object { $_ -notin $signedNames }).Count) {
         throw "Unexpected supplemental signing targets: $signedNames"
     }
     foreach ($sign in $script:thirdPartySigns) {
-        if (($sign.Arguments -contains '--force') -ne ($sign.Name -eq 'libAvaloniaNative.dylib') -or
+        if (($sign.Arguments -contains '--force') -ne ($sign.Name -eq 'libAvaloniaNative.dylib' -or $sign.Name -in $vendorLibraries) -or
             ($sign.Arguments -contains 'runtime') -ne ($sign.Name -eq '7zz') -or
-            @($script:verifiedNames | Where-Object { $_ -eq $sign.Name }).Count -ne 2) {
+            ($sign.Arguments -contains '--preserve-metadata=identifier') -ne ($sign.Name -in $vendorLibraries) -or
+            @($script:verifiedNames | Where-Object { $_ -eq $sign.Name }).Count -lt 2) {
             throw "Unexpected signing or verification for $($sign.Name)"
         }
     }
     if ($script:verifiedNames -contains 'library.so' -or $script:verifiedNames -notcontains 'addon.node' -or
         $script:verifiedNames -notcontains 'node' -or $script:verifiedNames -notcontains 'libSkiaSharp.dylib') { throw 'Unexpected verification scope.' }
+    Initialize-MacBundledNativeSignatures @params
+    if ($script:thirdPartySigns.Count -ne $expected.Count) { throw 'Valid same-team signatures must not be replaced again.' }
 }
 finally {
     if ((Test-Path -LiteralPath $root) -and (Resolve-Path -LiteralPath $root).Path -eq $root) {

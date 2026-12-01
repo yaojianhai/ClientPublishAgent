@@ -44,8 +44,12 @@ WarrenqAIEngine/warrenqai 数据也存放在 Contents/Resources 中，原路径�
 相对符号链接。原生可执行文件和库保留原来的加载路径。资源迁移仅发生在 .app 的临时副本中。
 
 签名时单独签名 WarrenqF1.Updater、WarrenqAILauncher 和主应用，不使用
-codesign --deep 签名。先检查 Node、7zz 和包内原生动态库的签名，保留符合分发要求的签名。
+codesign --deep 签名。先检查 Node、7zz 和包内原生动态库的分发签名。
 对未签名或只有有效临时签名（ad hoc）的 7zz 和动态库，在应用临时副本中逐个补签
-Developer ID 并添加时间戳。签名损坏或已存在其他正式签名但校验不通过时停止打包。
-Node 可执行文件及 .node 扩展只做校验。只调整依赖时，可直接从已有暂存目录运行
+Developer ID 并添加时间戳。主程序及更新器进程内使用的 Avalonia 原生库、SkiaSharp、
+HarfBuzzSharp，以及主程序的 Onigwrap、PDFium，还须满足 Hardened Runtime 的库验证。
+这些文件原有分发签名有效、但 Team ID 不同且不是 Apple 签名时，会在临时副本中用
+与主程序相同的 Developer ID 重签并再次验证。签名损坏或原正式签名不符合分发要求时停止打包。
+清单以外的有效分发签名会保留。Node 可执行文件及 .node 扩展只做校验。
+只调整依赖时，可直接从已有暂存目录运行
 package-mac.ps1。公证完成后应在 Mac 上验证主应用、更新器和 AI 启动。
