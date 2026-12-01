@@ -13,12 +13,17 @@
 
 	[string]$NotaryKeychainProfile = $env:APPLE_NOTARY_PROFILE,
 
-	[string]$BundleIdentifier = "com.gildata.warrenqf1"
+	[string]$BundleIdentifier = "com.gildata.warrenqf1",
+
+	[string]$ResumeDmgNotarization,
+
+	[switch]$RetryDmgSubmission
 )
 
 $ErrorActionPreference = "Stop"
 . (Join-Path (Split-Path -Parent $PSScriptRoot) "publish-root-config.ps1")
 . (Join-Path $PSScriptRoot "mac-office-resources.ps1")
+. (Join-Path $PSScriptRoot "mac-dmg-notary-resume.ps1")
 
 function Test-RequiredCommand {
 	param(
@@ -31,16 +36,18 @@ function Test-RequiredCommand {
 	}
 }
 
-function Submit-ForNotarization {
+function Start-MacNotarySubmission {
 	param(
 		[Parameter(Mandatory)]
 		[string]$Path,
 
 		[Parameter(Mandatory)]
-		[string]$Description
+		[string]$Description,
+		[string]$Profile = $NotaryKeychainProfile
 	)
 
-	$submitArguments = @('notarytool', 'submit', $Path, '--keychain-profile', $NotaryKeychainProfile, '--output-format', 'json')
+	$PSNativeCommandUseErrorActionPreference = $false
+	$submitArguments = @('notarytool', 'submit', $Path, '--keychain-profile', $Profile, '--output-format', 'json')
 	if ($env:APPLE_NOTARY_S3_ACCELERATION -eq '1') {
 		Write-Host "提交 $Description 到 Apple 公证服务（使用 S3 加速上传端点）。"
 	} else {
@@ -57,6 +64,9 @@ function Submit-ForNotarization {
 		if ($outputText -match 'HTTPClientError\.connectTimeout') {
 			throw "Apple 公证连接超时：$Description。提交状态不确定，请先使用 xcrun notarytool history --keychain-profile '<公证配置名称>' 查看提交记录，不要自动重复提交；公证及票据装订验证完成前不要分发安装包。可检查网络或在确认后尝试切换 S3 上传端点。"
 		}
+		if ($exitCode -eq 138) {
+			throw "Apple 公证提交失败（退出代码：138）：$Description。notarytool 可能异常退出（SIGBUS）。请检查 macOS 控制台中的 notarytool 崩溃报告和 xcrun notarytool --version；提交状态仍需通过 history 确认。"
+		}
 		throw "Apple 公证提交失败（退出代码：$exitCode）：$Description。提交状态可能不确定，请检查 notarytool history 后再重试。"
 	}
 
@@ -68,28 +78,51 @@ function Submit-ForNotarization {
 	catch {
 		throw "无法解析 Apple 公证结果：$Description。提交状态不确定，请检查 notarytool history。原始输出：$outputText"
 	}
+	return $id
+}
+
+function Wait-MacNotarySubmission {
+	param(
+		[Parameter(Mandatory)][guid]$Id,
+		[Parameter(Mandatory)][string]$Description,
+		[string]$Profile = $NotaryKeychainProfile
+	)
+
+	$PSNativeCommandUseErrorActionPreference = $false
 	Write-Host "已提交 $Description，提交 ID：$id；等待 Apple 公证结果。"
 	for ($attempt = 1; $attempt -le 5; $attempt++) {
-		$output = & xcrun notarytool wait $id --keychain-profile $NotaryKeychainProfile --output-format json 2>&1
+		$output = & xcrun notarytool wait ($Id.ToString('D')) --keychain-profile $Profile --timeout '1800' --output-format json 2>&1
 		$exitCode = $LASTEXITCODE
 		$outputText = ($output | ForEach-Object { [string]$_ }) -join [Environment]::NewLine
 		if ($exitCode -eq 0) { break }
 		Write-Host $outputText
-		if ($outputText -notmatch '(?i)HTTPClientError\.(connectTimeout|readTimeout|writeTimeout|remoteConnectionClosed)|timed? ?out|connection (reset|refused|closed)|network connection (was )?lost|temporarily unavailable|\b(502|503|504)\b' -or $attempt -eq 5) {
+		if (($exitCode -ne 138 -and $outputText -notmatch '(?i)HTTPClientError\.(connectTimeout|readTimeout|writeTimeout|remoteConnectionClosed)|connection (reset|refused|closed|timed out)|request timed out|network connection (was )?lost|temporarily unavailable|\b(502|503|504)\b') -or $attempt -eq 5) {
 			throw "Apple 公证等待失败：$Description，提交 ID：$id。请使用 xcrun notarytool wait $id --keychain-profile '<公证配置名称>' 查询；不要重复提交或分发未验证的安装包。"
 		}
-		Write-Host "公证等待遇到暂时性网络错误，稍后重新查询同一提交（$attempt/5）。"
+		Write-Host "公证查询中断，稍后重新查询同一提交（$attempt/5）。"
 		Start-Sleep -Seconds (15 * $attempt)
 	}
 	try { $result = ConvertFrom-Json -InputObject $outputText -ErrorAction Stop }
 	catch { throw "无法解析 Apple 公证结果：$Description，提交 ID：$id。原始输出：$outputText" }
-	if ($result.id -and [string]$result.id -ne $id) {
+	if ($result.id -and [string]$result.id -ne $id.ToString('D')) {
 		throw "Apple 公证结果的提交 ID 不匹配：期望 $id，收到 $($result.id)。请核查公证状态，勿分发安装包。"
 	}
+	if ($result.status -eq "In Progress") {
+		throw "Apple 仍在处理 $Description 公证，提交 ID：$id。请稍后继续查询。"
+	}
 	if ($result.status -ne "Accepted") {
-		throw "Apple 未接受 $Description 公证，状态：$($result.status)。可用 xcrun notarytool log $id --keychain-profile `"$NotaryKeychainProfile`" 查询详情。"
+		throw "Apple 未接受 $Description 公证，状态：$($result.status)。可用 xcrun notarytool log $id --keychain-profile `"$Profile`" 查询详情。"
 	}
 	Write-Host "Apple 已接受 $Description 公证（提交 ID：$id）。"
+}
+
+function Submit-ForNotarization {
+	param(
+		[Parameter(Mandatory)][string]$Path,
+		[Parameter(Mandatory)][string]$Description
+	)
+	$id = Start-MacNotarySubmission -Path $Path -Description $Description
+	Wait-MacNotarySubmission -Id $id -Description $Description
 }
 
 function Invoke-StapleWithRetry {
@@ -286,6 +319,13 @@ if (-not $IsMacOS) {
 	throw "package-mac.ps1 必须在 macOS 上通过 PowerShell 运行。"
 }
 
+if ($ResumeDmgNotarization) {
+	foreach ($command in 'codesign', 'xcrun', 'ln') { Test-RequiredCommand -Name $command }
+	Complete-MacDmgNotarization -CheckpointPath $ResumeDmgNotarization -OutputDirectory $OutputDirectory -RetrySubmission:$RetryDmgSubmission
+	return
+}
+if ($RetryDmgSubmission) { throw '-RetryDmgSubmission 只能与 -ResumeDmgNotarization 一起使用。' }
+
 $hasSigningIdentity = -not [string]::IsNullOrWhiteSpace($SigningIdentity)
 $hasNotaryKeychainProfile = -not [string]::IsNullOrWhiteSpace($NotaryKeychainProfile)
 if ($hasSigningIdentity -ne $hasNotaryKeychainProfile) {
@@ -475,10 +515,9 @@ try {
 		Write-Host "使用 Developer ID 身份签名 DMG：$SigningIdentity"
 		Invoke-NativeCommand -Name "codesign" -Arguments @("--force", "--timestamp", "--sign", $SigningIdentity, "--identifier", $diskImageIdentifier, $pendingDmgFile)
 		Invoke-NativeCommand -Name "codesign" -Arguments @("--verify", "--strict", $pendingDmgFile)
-		Submit-ForNotarization -Path $pendingDmgFile -Description "macOS DMG"
-		Invoke-StapleWithRetry -Path $pendingDmgFile
-		Invoke-NativeCommand -Name "xcrun" -Arguments @("stapler", "validate", $pendingDmgFile)
-		Invoke-NativeCommand -Name "codesign" -Arguments @("--verify", "--strict", $pendingDmgFile)
+		$checkpointPath = New-MacDmgNotaryCheckpoint -DmgPath $pendingDmgFile -RootDirectory $RootDirectory -Profile $NotaryKeychainProfile
+		Complete-MacDmgNotarization -CheckpointPath $checkpointPath -OutputDirectory $OutputDirectory
+		return
 	}
 	Move-Item -LiteralPath $pendingDmgFile -Destination $dmgFile -Force
 }

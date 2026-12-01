@@ -30,9 +30,16 @@ APPLE_NOTARY_S3_ACCELERATION=1，改用 Apple 默认的 S3 加速端点；清除
 Mac 仍须能通过 HTTPS 访问 Apple 公证服务和 notary-submissions-prod.s3.us-west-2.amazonaws.com；
 装订票据还需要访问 Apple CloudKit。提交成功后等待阶段的暂时性网络错误会重试查询同一提交 ID；
 装订失败也会有限次数重试，之后仍会验证票据和签名。
-提交阶段超时时状态可能不确定，脚本不会自动重复提交；请先使用提示中的 history 查询。
-等待失败时可用日志中的提交 ID 查询状态；打包失败会清理临时文件，不会将未完成验证的
-DMG 写入最终输出路径。原有同名 DMG 会保留，不能把它当作本次打包的结果。
+DMG 签好后会保存在发布根目录的 .mac-notary-<标识> 中，提交、等待或装订中断时会打印
+resume.json 的路径。继续时使用以下方式，不需要重新发布或签名：
+
+pwsh -File ./package-mac.ps1 -ResumeDmgNotarization '/路径/.mac-notary-<标识>/resume.json' -OutputDirectory '/路径/output'
+
+恢复时用原钥匙串配置，已有提交 ID 则继续等待，否则按唯一上传名称查询 Apple 历史。
+只有历史查询成功且找不到对应记录时，显式添加 -RetryDmgSubmission 才会重传同一 DMG。
+如需在重传时改用 S3 加速端点，可同时设置 APPLE_NOTARY_S3_ACCELERATION=1。
+DMG 在 Apple 接受公证并通过装订和签名验证后才写入输出路径。原有同名 DMG 会保留到新包验证通过。
+独立恢复命令只生成公证后的 DMG。升级任务的 OSS 更新清单仍由原发布流程生成。
 
 OnlyOffice 静态资源在安装包中存放在 Contents/Resources/Addin/Office，
 Contents/MacOS/Addin/Office 为指向它的相对符号链接，原运行时路径保持不变。

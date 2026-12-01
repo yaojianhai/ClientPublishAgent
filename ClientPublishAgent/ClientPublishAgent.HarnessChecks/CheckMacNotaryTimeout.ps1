@@ -4,9 +4,11 @@ $tokens = $null
 $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count -ne 0) { throw 'macOS packaging script failed to parse.' }
-$function = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Submit-ForNotarization' }, $true)
-if ($null -eq $function) { throw 'Notarization function not found.' }
-. ([scriptblock]::Create($function.Extent.Text))
+foreach ($name in 'Start-MacNotarySubmission', 'Wait-MacNotarySubmission', 'Submit-ForNotarization') {
+    $function = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
+    if ($null -eq $function) { throw "Notarization function not found: $name" }
+    . ([scriptblock]::Create($function.Extent.Text))
+}
 
 $NotaryKeychainProfile = 'test-profile'
 $env:APPLE_NOTARY_S3_ACCELERATION = ''
@@ -31,6 +33,11 @@ $message = Expect-NotaryFailure 'Apple 公证连接超时'
 if (-not $message.Contains('提交状态不确定') -or $script:calls -ne 1) { throw 'Ambiguous submission must not be repeated.' }
 $script:fakeOutput = 'Error: another failure'
 Expect-NotaryFailure 'Apple 公证提交失败' | Out-Null
+$script:fakeExitCode = 138
+$script:fakeOutput = ''
+$beforeCrash = $script:calls
+Expect-NotaryFailure '可能异常退出（SIGBUS）' | Out-Null
+if ($script:calls -ne ($beforeCrash + 1)) { throw 'A crashing upload must not be submitted again automatically.' }
 $script:fakeExitCode = 0
 $script:fakeOutput = 'invalid json'
 Expect-NotaryFailure '无法解析 Apple 公证结果' | Out-Null
