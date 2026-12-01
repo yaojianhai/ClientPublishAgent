@@ -354,6 +354,7 @@ $scriptsDirectory = Split-Path -Parent $PSScriptRoot
 $repoRoot = if ([string]::IsNullOrWhiteSpace($SourceDirectory)) { Split-Path -Parent $scriptsDirectory } else { Split-Path -Parent ([System.IO.Path]::GetFullPath($SourceDirectory)) }
 $RootDirectory = if ([string]::IsNullOrWhiteSpace($RootDirectory)) { Resolve-DesktopPublishRootDirectory -RuntimeIdentifier $RuntimeIdentifier -RepositoryRoot $repoRoot } else { $RootDirectory }
 $iconFile = Join-Path $PSScriptRoot "warrenq.icns"
+$finderLayout = Join-Path $PSScriptRoot "finder-layout.dsstore"
 
 $usingDefaultPublishDirectory = [string]::IsNullOrWhiteSpace($PublishDirectory)
 if ([string]::IsNullOrWhiteSpace($PublishDirectory)) {
@@ -371,6 +372,10 @@ if (-not (Test-Path -LiteralPath $PublishDirectory -PathType Container)) {
 }
 if (-not (Test-Path -LiteralPath $iconFile -PathType Leaf)) {
 	throw "未找到 macOS 应用图标：$iconFile"
+}
+
+if (-not (Test-Path -LiteralPath $finderLayout -PathType Leaf)) {
+	throw "未找到 DMG 安装窗口布局：$finderLayout"
 }
 
 $mainExecutableName = "WarrenqF1.Desktop"
@@ -494,11 +499,13 @@ try {
 	Invoke-NativeCommand -Name "ln" -Arguments @("-s", "/Applications", (Join-Path $dmgContentsDirectory "Applications"))
 	Copy-Item -LiteralPath $iconFile -Destination (Join-Path $dmgContentsDirectory ".VolumeIcon.icns") -Force
 
-	Invoke-NativeCommand -Name "hdiutil" -Arguments @("create", "-volname", $applicationName, "-srcfolder", $dmgContentsDirectory, "-ov", "-format", "UDRW", $writableDmgFile)
+	Invoke-NativeCommand -Name "hdiutil" -Arguments @("create", "-volname", "安装 $applicationName", "-srcfolder", $dmgContentsDirectory, "-ov", "-format", "UDRW", $writableDmgFile)
 	New-Item -ItemType Directory -Path $mountPoint -Force | Out-Null
 	try {
 		Invoke-NativeCommand -Name "hdiutil" -Arguments @("attach", "-nobrowse", "-noverify", "-noautoopen", "-readwrite", "-mountpoint", $mountPoint, $writableDmgFile)
 		$dmgAttached = $true
+		# 写入预设 Finder 布局，打包时无需启动 Finder 或申请自动化权限。
+		Copy-Item -LiteralPath $finderLayout -Destination (Join-Path $mountPoint ".DS_Store") -Force
 		$volumeIcon = Join-Path $mountPoint ".VolumeIcon.icns"
 		Invoke-NativeCommand -Name "SetFile" -Arguments @("-a", "C", $mountPoint)
 		Invoke-NativeCommand -Name "SetFile" -Arguments @("-a", "V", $volumeIcon)
