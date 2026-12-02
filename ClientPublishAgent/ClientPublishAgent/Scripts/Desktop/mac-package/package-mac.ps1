@@ -332,11 +332,11 @@ if ($hasSigningIdentity -ne $hasNotaryKeychainProfile) {
 	throw "macOS 完整分发要求同时提供 Developer ID 签名身份和 notarytool 钥匙串配置名称；两项都留空时生成未签名测试包。"
 }
 
-foreach ($command in "uname", "chmod", "hdiutil", "lipo", "xattr", "ln", "SetFile", "ditto") {
+foreach ($command in "uname", "chmod", "hdiutil", "lipo", "xattr", "ln", "SetFile", "ditto", "xcrun") {
 	Test-RequiredCommand -Name $command
 }
 if ($hasSigningIdentity) {
-	foreach ($command in "codesign", "xcrun", "file") {
+	foreach ($command in "codesign", "file") {
 		Test-RequiredCommand -Name $command
 	}
 }
@@ -355,6 +355,8 @@ $repoRoot = if ([string]::IsNullOrWhiteSpace($SourceDirectory)) { Split-Path -Pa
 $RootDirectory = if ([string]::IsNullOrWhiteSpace($RootDirectory)) { Resolve-DesktopPublishRootDirectory -RuntimeIdentifier $RuntimeIdentifier -RepositoryRoot $repoRoot } else { $RootDirectory }
 $iconFile = Join-Path $PSScriptRoot "warrenq.icns"
 $finderLayout = Join-Path $PSScriptRoot "finder-layout.dsstore"
+$finderBackground = Join-Path $PSScriptRoot "finder-background.png"
+$finderLayoutSource = Join-Path $PSScriptRoot "set-finder-background.c"
 
 $usingDefaultPublishDirectory = [string]::IsNullOrWhiteSpace($PublishDirectory)
 if ([string]::IsNullOrWhiteSpace($PublishDirectory)) {
@@ -374,8 +376,10 @@ if (-not (Test-Path -LiteralPath $iconFile -PathType Leaf)) {
 	throw "未找到 macOS 应用图标：$iconFile"
 }
 
-if (-not (Test-Path -LiteralPath $finderLayout -PathType Leaf)) {
-	throw "未找到 DMG 安装窗口布局：$finderLayout"
+foreach ($asset in @($finderLayout, $finderBackground, $finderLayoutSource)) {
+	if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) {
+		throw "未找到 DMG 安装窗口资源：$asset"
+	}
 }
 
 $mainExecutableName = "WarrenqF1.Desktop"
@@ -419,6 +423,8 @@ $dmgAttached = $false
 
 try {
 	New-Item -ItemType Directory -Path $macOsDirectory, $resourcesDirectory, $dmgContentsDirectory -Force | Out-Null
+	$finderLayoutTool = Join-Path $stagingDirectory "set-finder-background"
+	Invoke-NativeCommand -Name "xcrun" -Arguments @("clang", "-Wno-deprecated-declarations", $finderLayoutSource, "-framework", "CoreServices", "-framework", "CoreFoundation", "-o", $finderLayoutTool)
 	Get-ChildItem -LiteralPath $PublishDirectory -Force |
 		Copy-Item -Destination $macOsDirectory -Recurse -Force
 	Move-MacOfficeResources -MacOsDirectory $macOsDirectory -ResourcesDirectory $resourcesDirectory
@@ -498,14 +504,15 @@ try {
 	Invoke-NativeCommand -Name "ditto" -Arguments @($appBundle, (Join-Path $dmgContentsDirectory "$applicationName.app"))
 	Invoke-NativeCommand -Name "ln" -Arguments @("-s", "/Applications", (Join-Path $dmgContentsDirectory "Applications"))
 	Copy-Item -LiteralPath $iconFile -Destination (Join-Path $dmgContentsDirectory ".VolumeIcon.icns") -Force
+	Copy-Item -LiteralPath $finderBackground -Destination (Join-Path $dmgContentsDirectory ".background.png")
 
 	Invoke-NativeCommand -Name "hdiutil" -Arguments @("create", "-volname", "安装 $applicationName", "-srcfolder", $dmgContentsDirectory, "-ov", "-format", "UDRW", $writableDmgFile)
 	New-Item -ItemType Directory -Path $mountPoint -Force | Out-Null
 	try {
 		Invoke-NativeCommand -Name "hdiutil" -Arguments @("attach", "-nobrowse", "-noverify", "-noautoopen", "-readwrite", "-mountpoint", $mountPoint, $writableDmgFile)
 		$dmgAttached = $true
-		# 写入预设 Finder 布局，打包时无需启动 Finder 或申请自动化权限。
-		Copy-Item -LiteralPath $finderLayout -Destination (Join-Path $mountPoint ".DS_Store") -Force
+		# 写入背景与预设图标布局，无需启动 Finder 或申请自动化权限。
+		Invoke-NativeCommand -Name $finderLayoutTool -Arguments @($finderLayout, (Join-Path $mountPoint ".background.png"), (Join-Path $mountPoint ".DS_Store"))
 		$volumeIcon = Join-Path $mountPoint ".VolumeIcon.icns"
 		Invoke-NativeCommand -Name "SetFile" -Arguments @("-a", "C", $mountPoint)
 		Invoke-NativeCommand -Name "SetFile" -Arguments @("-a", "V", $volumeIcon)
