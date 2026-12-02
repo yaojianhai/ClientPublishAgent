@@ -80,19 +80,8 @@ $oldReleaseHasContent = Test-Path -LiteralPath $oldDirectory -PathType Container
 if ($oldReleaseHasContent) { $oldReleaseHasContent = @(Get-ChildItem -LiteralPath $oldDirectory -Force).Count -gt 0 }
 if ($oldReleaseHasContent) {
 	if (-not (Test-Path -LiteralPath $patchTool -PathType Leaf)) { throw "未找到 Windows 差分工具：$patchTool" }
-	if (Test-Path -LiteralPath $patchOutputDirectory) {
-		Remove-Item -LiteralPath $patchOutputDirectory -Recurse -Force
-	}
-	New-Item -ItemType Directory -Path $patchOutputDirectory -Force | Out-Null
-	& $patchTool `
-		--old-dir $oldDirectory `
-		--new-dir $stagingDirectory `
-		--output-dir $patchOutputDirectory `
-		--host $OssHost `
-		--current-version $CurrentVersion `
-		--next-version $NextVersion `
-		--suspicious-files include
-	if ($LASTEXITCODE -ne 0) { throw "GeneralUpdate.Tools.Cmd 执行失败，退出代码：$LASTEXITCODE" }
+	Invoke-DesktopDeltaPackage -Tool $patchTool -OldDirectory $oldDirectory -StagingDirectory $stagingDirectory `
+		-OutputDirectory $patchOutputDirectory -OssHost $OssHost -CurrentVersion $CurrentVersion -NextVersion $NextVersion
 } else { Write-Host "OldRelease 不存在或为空，首次发布跳过差分包生成。" }
 
 Save-OldRelease -SourceDirectory $stagingDirectory -DestinationDirectory $oldDirectory

@@ -26,22 +26,42 @@ Set-Content -LiteralPath (Join-Path $OutputDirectory "WarrenqF1-$version-$Runtim
 	}
 	& (Join-Path $mac 'upgrade-mac.ps1') @params
 	$feed = Join-Path $updates 'mac_app_update.json'
-	$original = Get-Content -LiteralPath $feed -Raw
-	$record = $original | ConvertFrom-Json
+	$first = Get-Content -LiteralPath $feed -Raw | ConvertFrom-Json -NoEnumerate
+	if ($first -isnot [array] -or $first.Count -ne 1) { throw 'First update must be a JSON array.' }
+	$record = $first[0]
 	$payload = Join-Path $updates 'app_v1.0.0_to_v1.0.1.dmg'
 	if ($record.Url -ne 'https://example.test/osx-arm64/app_v1.0.0_to_v1.0.1.dmg' -or $record.Version -ne '1.0.1' -or
 		$record.Hash -ne (Get-FileHash -LiteralPath $payload).Hash) { throw 'Unexpected update manifest.' }
 	if ((Get-Content -LiteralPath (Join-Path $updates 'oss_config.json')).Trim() -ne 'legacy feed') { throw 'Legacy update feed was overwritten.' }
-	Set-Content -LiteralPath (Join-Path $root 'fail') -Value ''
 	$params.CurrentVersion = '1.0.1'
 	$params.NextVersion = '1.0.2'
+	& (Join-Path $mac 'upgrade-mac.ps1') @params
+	& (Join-Path $mac 'upgrade-mac.ps1') @params
+	$original = Get-Content -LiteralPath $feed -Raw
+	$history = $original | ConvertFrom-Json -NoEnumerate
+	if ($history.Count -ne 2 -or ($history.Version -join ',') -cne '1.0.1,1.0.2' -or
+		$history[0].Hash -ne $record.Hash -or -not (Test-Path -LiteralPath $payload -PathType Leaf)) {
+		throw 'macOS update history was lost, reordered, or duplicated.'
+	}
+	Set-Content -LiteralPath (Join-Path $root 'fail') -Value ''
+	$params.CurrentVersion = '1.0.2'
+	$params.NextVersion = '1.0.3'
 	try {
 		& (Join-Path $mac 'upgrade-mac.ps1') @params
 		throw 'Expected packaging to fail.'
 	}
 	catch { if ($_.Exception.Message -ne 'Simulated notarization failure.') { throw } }
 	if ((Get-Content -LiteralPath $feed -Raw) -cne $original -or
-		(Test-Path -LiteralPath (Join-Path $updates 'app_v1.0.1_to_v1.0.2.dmg'))) { throw 'Unverified release changed the update feed.' }
+		(Test-Path -LiteralPath (Join-Path $updates 'app_v1.0.2_to_v1.0.3.dmg'))) { throw 'Unverified release changed the update feed.' }
+	Remove-Item -LiteralPath (Join-Path $root 'fail')
+	[IO.File]::WriteAllText($feed, '[{"Version":')
+	try {
+		& (Join-Path $mac 'upgrade-mac.ps1') @params
+		throw 'Expected invalid history to fail.'
+	}
+	catch { if ($_.Exception.Message -notlike '升级清单 JSON 无效*') { throw } }
+	if ([IO.File]::ReadAllText($feed) -cne '[{"Version":' -or
+		(Test-Path -LiteralPath (Join-Path $updates 'app_v1.0.2_to_v1.0.3.dmg'))) { throw 'Invalid history was overwritten.' }
 	Write-Host 'macOS complete bundle upgrade checks passed.'
 }
 finally {

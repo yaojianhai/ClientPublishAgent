@@ -103,9 +103,10 @@ if (-not [string]::IsNullOrWhiteSpace($SigningIdentity)) {
 						Url = $OssHost.TrimEnd('/') + '/' + [Uri]::EscapeDataString($packageName)
 						PubTime = [DateTimeOffset]::UtcNow.ToString('O')
 					}
-					ConvertTo-Json -InputObject @($record) -Compress | Set-Content -LiteralPath $tmpFeed -Encoding utf8NoBOM
-					[IO.File]::Move($tmpPackage, $finalPackage, $true)
-					[IO.File]::Move($tmpFeed, $feedPath, $true)
+					Write-MergedDesktopUpgradeFeed -ExistingPath $feedPath -NewJson (ConvertTo-Json -InputObject $record -Compress) `
+						-OutputPath $tmpFeed -RecordKey "Version"
+					Publish-DesktopUpgradePackage -PreparedPackage $tmpPackage -PackagePath $finalPackage `
+						-PreparedFeed $tmpFeed -FeedPath $feedPath
 				}
 				finally {
 					foreach ($tempFile in $tmpPackage, $tmpFeed) {
@@ -156,15 +157,8 @@ if ($oldReleaseHasContent) {
 	if ($LASTEXITCODE -ne 0 -or $architectures -notcontains $machineArchitecture) { throw "差分工具不支持当前系统处理器架构 $machineArchitecture：$patchTool（当前：$($architectures -join ', ')）" }
 	& chmod +x $patchTool
 	if ($LASTEXITCODE -ne 0) { throw "无法设置 macOS 差分工具执行权限：$patchTool" }
-	& $patchTool `
-		--old-dir $oldDirectory `
-		--new-dir $stagingDirectory `
-		--output-dir $patchOutputDirectory `
-		--host $OssHost `
-		--current-version $CurrentVersion `
-		--next-version $NextVersion `
-		--suspicious-files include
-	if ($LASTEXITCODE -ne 0) { throw "GeneralUpdate.Tools.Cmd 执行失败，退出代码：$LASTEXITCODE" }
+	Invoke-DesktopDeltaPackage -Tool $patchTool -OldDirectory $oldDirectory -StagingDirectory $stagingDirectory `
+		-OutputDirectory $patchOutputDirectory -OssHost $OssHost -CurrentVersion $CurrentVersion -NextVersion $NextVersion
 } else { Write-Host "OldRelease 不存在或为空，首次发布跳过差分包生成。" }
 
 Save-OldRelease -SourceDirectory $stagingDirectory -DestinationDirectory $oldDirectory

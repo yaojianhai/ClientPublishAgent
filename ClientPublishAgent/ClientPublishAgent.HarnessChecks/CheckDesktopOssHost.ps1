@@ -6,6 +6,20 @@ New-Item -ItemType Directory -Path $configDirectory -Force | Out-Null
 try {
 	Copy-Item -LiteralPath (Join-Path $scripts "publish-root-config.ps1") -Destination $root
 	. (Join-Path $root "publish-root-config.ps1")
+	function Assert-OssHistory {
+		param([string]$Output, [string]$UpgradeScript, [hashtable]$Parameters)
+		$patch = Join-Path $Output "OutputPatchPackage"
+		$feed = Join-Path $patch "oss_config.json"
+		$first = [IO.File]::ReadAllText($feed) | ConvertFrom-Json -NoEnumerate
+		if ($first -isnot [array] -or $first.Count -ne 1) { throw "首次升级清单必须是 JSON 数组。" }
+		Set-Content -LiteralPath (Join-Path $Output "StagingRelease/sample.txt") -Value "newer"
+		& $UpgradeScript -CurrentVersion 1.0.1 -NextVersion 1.0.2 -RootDirectory $Output -BackupStagingRelease $false @Parameters
+		$history = [IO.File]::ReadAllText($feed) | ConvertFrom-Json -NoEnumerate
+		if ($history.Count -ne 2 -or ($history.Version -join ',') -cne '1.0.1,1.0.2' -or
+			$history[0].Hash -cne $first[0].Hash -or -not (Test-Path -LiteralPath (Join-Path $patch 'patch_v1.0.0_to_v1.0.1.zip') -PathType Leaf)) {
+			throw "OSS 升级清单未保留历史记录和历史差分包。"
+		}
+	}
 	$config = Join-Path $configDirectory "publish-config.json"
 	'{"RootDirectory":"D:\\Publish\\win-x64"}' | Set-Content -LiteralPath $config -Encoding utf8
 	if ((Resolve-DesktopOssHost -RuntimeIdentifier win-x64) -cne "https://cloud.gildata.com/gil/upgrade/WarrenQ/WarrenqF1/win-x64") { throw "旧配置默认地址错误。" }
@@ -42,6 +56,7 @@ try {
 		if (-not (Test-Path -LiteralPath (Join-Path $patch "patch_v1.0.0_to_v1.0.1.zip") -PathType Leaf)) { throw "未生成升级差分包。" }
 		$ossConfig = Get-Content -LiteralPath (Join-Path $patch "oss_config.json") -Raw
 		if (-not $ossConfig.Contains("https://updates.example.test/custom/win-x64")) { throw "升级配置未包含用户指定的地址：$ossConfig" }
+		Assert-OssHistory -Output $output -UpgradeScript (Join-Path $configDirectory "upgrade-win-x64.ps1") -Parameters @{}
 	}
 	if ($IsLinux -and [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq [System.Runtime.InteropServices.Architecture]::X64) {
 		$linux = Join-Path $root "linux-package"
@@ -62,6 +77,7 @@ try {
 		if (-not (Test-Path -LiteralPath (Join-Path $patch "patch_v1.0.0_to_v1.0.1.zip") -PathType Leaf)) { throw "未生成 Linux 升级差分包。" }
 		$ossConfig = Get-Content -LiteralPath (Join-Path $patch "oss_config.json") -Raw
 		if (-not $ossConfig.Contains("https://updates.example.test/custom/linux-x64")) { throw "Linux 升级配置未包含用户指定的地址：$ossConfig" }
+		Assert-OssHistory -Output $output -UpgradeScript (Join-Path $linux "upgrade-linux.ps1") -Parameters @{ RuntimeIdentifier = 'linux-x64' }
 	}
 	Write-Host "桌面升级地址脚本检查通过。"
 } finally {

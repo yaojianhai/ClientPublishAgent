@@ -62,3 +62,98 @@ function Resolve-DesktopOssHost {
 	}
 	return $baseAddress.TrimEnd('/') + "/" + $RuntimeIdentifier
 }
+
+function Write-MergedDesktopUpgradeFeed {
+	param([string]$ExistingPath, [string]$NewJson, [string]$OutputPath, [string]$RecordKey = "PacketName")
+
+	$records = [Collections.Generic.List[object]]::new()
+	$newKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+	foreach ($isNew in @($false, $true)) {
+		$source = if ($isNew) { $OutputPath } else { $ExistingPath }
+		if (-not $isNew -and -not (Test-Path -LiteralPath $source)) { continue }
+		$json = if ($isNew) { $NewJson } else { [IO.File]::ReadAllText($source) }
+		try { $document = [Text.Json.JsonDocument]::Parse($json) }
+		catch { throw "升级清单 JSON 无效：$source。$($_.Exception.Message)" }
+		try {
+			$root = $document.RootElement
+			$entries = @(switch ($root.ValueKind) {
+				"Array" { $root.EnumerateArray() }
+				"Object" { $root }
+				default { throw "升级清单必须是 JSON 对象数组：$source" }
+			})
+			if ($isNew -and $entries.Count -eq 0) { throw "本次生成的升级清单没有记录：$source" }
+			foreach ($entry in $entries) {
+				if ($entry.ValueKind -ne "Object") { throw "升级清单包含非对象记录：$source" }
+				$key = ""
+				foreach ($property in $entry.EnumerateObject()) {
+					if ($property.Name -ieq $RecordKey -and $property.Value.ValueKind -eq "String") {
+						$key = $property.Value.GetString()
+						break
+					}
+				}
+				if ($isNew -and ([string]::IsNullOrWhiteSpace($key) -or -not $newKeys.Add($key))) {
+					throw "本次生成的升级记录缺少或重复使用 $($RecordKey)：$source"
+				}
+				$records.Add(@{ Key = $key; IsNew = $isNew; Json = $entry.GetRawText() })
+			}
+		}
+		finally { $document.Dispose() }
+	}
+	$items = foreach ($record in $records) {
+		if ($record.IsNew -or -not $newKeys.Contains($record.Key)) { $record.Json }
+	}
+	[IO.File]::WriteAllText($OutputPath, "[`n" + ($items -join ",`n") + "`n]`n", [Text.UTF8Encoding]::new($false))
+}
+
+function Publish-DesktopUpgradePackage {
+	param([string]$PreparedPackage, [string]$PackagePath, [string]$PreparedFeed, [string]$FeedPath)
+
+	$backup = $null
+	$packageMoved = $false
+	try {
+		if ([IO.File]::Exists($PackagePath)) {
+			$backup = $PackagePath + "." + [guid]::NewGuid().ToString("N") + ".previous"
+			[IO.File]::Copy($PackagePath, $backup)
+		}
+		[IO.File]::Move($PreparedPackage, $PackagePath, $true)
+		$packageMoved = $true
+		[IO.File]::Move($PreparedFeed, $FeedPath, $true)
+	}
+	catch {
+		if ($packageMoved) {
+			if ($backup) { [IO.File]::Move($backup, $PackagePath, $true) }
+			else { [IO.File]::Delete($PackagePath) }
+		}
+		elseif ($backup) { [IO.File]::Delete($backup) }
+		throw
+	}
+	if ($backup) { [IO.File]::Delete($backup) }
+}
+
+function Invoke-DesktopDeltaPackage {
+	param([string]$Tool, [string]$OldDirectory, [string]$StagingDirectory, [string]$OutputDirectory,
+		[string]$OssHost, [string]$CurrentVersion, [string]$NextVersion)
+
+	$output = [IO.Path]::GetFullPath($OutputDirectory)
+	$parent = [IO.Path]::GetDirectoryName($output)
+	$prepared = Join-Path $parent (".patch-" + [guid]::NewGuid().ToString("N"))
+	try {
+		& $Tool --old-dir $OldDirectory --new-dir $StagingDirectory --output-dir $prepared --host $OssHost `
+			--current-version $CurrentVersion --next-version $NextVersion --suspicious-files include
+		if ($LASTEXITCODE -ne 0) { throw "GeneralUpdate.Tools.Cmd 执行失败，退出代码：$LASTEXITCODE" }
+		$package = "patch_v${CurrentVersion}_to_v${NextVersion}.zip"
+		$feed = Join-Path $output "oss_config.json"
+		$preparedFeed = Join-Path $prepared "oss_config.json"
+		$merged = Join-Path $prepared "merged.json"
+		Write-MergedDesktopUpgradeFeed -ExistingPath $feed -NewJson ([IO.File]::ReadAllText($preparedFeed)) -OutputPath $merged
+		New-Item -ItemType Directory -Path $output -Force | Out-Null
+		Publish-DesktopUpgradePackage -PreparedPackage (Join-Path $prepared $package) -PackagePath (Join-Path $output $package) `
+			-PreparedFeed $merged -FeedPath $feed
+	}
+	finally {
+		if (Test-Path -LiteralPath $prepared) {
+			if ((Resolve-Path -LiteralPath $prepared).Path -ne $prepared) { throw "差分暂存路径无效：$prepared" }
+			Remove-Item -LiteralPath $prepared -Recurse -Force
+		}
+	}
+}

@@ -102,6 +102,9 @@ try {
 			$existing = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
 			if ($existing -and ($existing.PSIsContainer -or ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint))) { throw "差分产物目标不是普通文件：$target" }
 		}
+		$feed = Join-Path $preparedPatchDirectory "oss_config.json"
+		Write-MergedDesktopUpgradeFeed -ExistingPath (Join-Path $patchOutputDirectory "oss_config.json") `
+			-NewJson ([IO.File]::ReadAllText($feed)) -OutputPath $feed
 	}
 	if (Test-Path -LiteralPath $oldDirectory) {
 		Move-Item -LiteralPath $oldDirectory -Destination $backupOldDirectory
