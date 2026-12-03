@@ -63,13 +63,80 @@ function Resolve-DesktopOssHost {
 	return $baseAddress.TrimEnd('/') + "/" + $RuntimeIdentifier
 }
 
+function Get-MacSparkleDirectory {
+	$profileDirectory = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+	if ($profileDirectory) { Join-Path $profileDirectory 'Library/Application Support/WarrenqF1/Sparkle' }
+}
+
 function Resolve-MacBinaryDeltaTool {
 	if (-not [string]::IsNullOrWhiteSpace($env:MAC_BINARY_DELTA_TOOL)) { return $env:MAC_BINARY_DELTA_TOOL }
 	if (-not $IsMacOS) { return }
-	$profileDirectory = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
-	if (-not $profileDirectory) { return }
-	$tool = Join-Path $profileDirectory 'Library/Application Support/WarrenqF1/Sparkle/bin/BinaryDelta'
+	$directory = Get-MacSparkleDirectory
+	if (-not $directory) { return }
+	$tool = Join-Path $directory 'bin/BinaryDelta'
 	if (Test-Path -LiteralPath $tool -PathType Leaf) { return $tool }
+}
+
+function Install-MacSparkleRelease {
+	param([Parameter(Mandatory)][string]$Destination)
+
+	# 版本和 SHA-256 来自 Sparkle 官方发行页面。升级时同步更新两者。
+	$version = '2.10.1'
+	$sha256 = '1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27'
+	$fileName = "Sparkle-$version.tar.xz"
+	$source = "https://github.com/sparkle-project/Sparkle/releases/download/$version/$fileName"
+	$Destination = [IO.Path]::GetFullPath($Destination)
+	$toolPath = Join-Path $Destination 'bin/BinaryDelta'
+	if (Test-Path -LiteralPath $toolPath -PathType Leaf) { return $toolPath }
+
+	$parent = [IO.Path]::GetDirectoryName($Destination)
+	[void][IO.Directory]::CreateDirectory($parent)
+	$work = Join-Path $parent ('.sparkle-download-' + [guid]::NewGuid().ToString('N'))
+	[void][IO.Directory]::CreateDirectory($work)
+	try {
+		$archive = Join-Path $work $fileName
+		Write-Host "正在下载 Sparkle $version 官方发行包。"
+		Invoke-WebRequest -Uri $source -OutFile $archive -TimeoutSec 120 -MaximumRetryCount 2 -RetryIntervalSec 2 -ErrorAction Stop
+		if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $sha256) {
+			throw "Sparkle $version 发行包 SHA-256 校验失败。"
+		}
+		$extracted = Join-Path $work 'extracted'
+		[void][IO.Directory]::CreateDirectory($extracted)
+		& tar -xf $archive -C $extracted | Out-Host
+		if ($LASTEXITCODE -ne 0) { throw "Sparkle 发行包解压失败（退出代码：$LASTEXITCODE）。" }
+
+		$release = @($extracted; Get-ChildItem -LiteralPath $extracted -Directory | ForEach-Object FullName) |
+			Where-Object {
+				(Test-Path -LiteralPath (Join-Path $_ 'bin/BinaryDelta') -PathType Leaf) -and
+				(Test-Path -LiteralPath (Join-Path $_ 'LICENSE') -PathType Leaf)
+			} | Select-Object -First 1
+		if (-not $release) { throw 'Sparkle 发行包中缺少 bin/BinaryDelta 或 LICENSE。' }
+		if (Test-Path -LiteralPath $toolPath -PathType Leaf) { return $toolPath }
+		if (Test-Path -LiteralPath $Destination -PathType Container) {
+			if (Get-ChildItem -LiteralPath $Destination -Force | Select-Object -First 1) {
+				throw "Sparkle 目录已有内容但缺少工具。请检查目录：$Destination"
+			}
+			[IO.Directory]::Delete($Destination)
+		}
+		try { [IO.Directory]::Move($release, $Destination) }
+		catch [IO.IOException] {
+			if (-not (Test-Path -LiteralPath $toolPath -PathType Leaf)) { throw }
+		}
+		Write-Host "Sparkle 已解压到 $Destination"
+		return $toolPath
+	}
+	finally {
+		if ((Resolve-Path -LiteralPath $work).Path -ceq $work) {
+			Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction Continue
+		}
+	}
+}
+
+function Initialize-MacBinaryDeltaTool {
+	$tool = Resolve-MacBinaryDeltaTool
+	if ($tool -or -not $IsMacOS) { return $tool }
+	try { Install-MacSparkleRelease -Destination (Get-MacSparkleDirectory) }
+	catch { Write-Warning "无法自动准备 Sparkle，本次提供全量升级。$($_.Exception.Message)" }
 }
 
 function Write-MergedDesktopUpgradeFeed {

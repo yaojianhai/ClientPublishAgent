@@ -12,9 +12,10 @@ app_v旧版本_to_v新版本.dmg 和 mac_app_update.json。将两者发布到对
 
 启用已签名应用的差分升级
 
-1. 在打包 Mac 上将 Sparkle 官方发行包解压到 ~/Library/Application Support/WarrenqF1/Sparkle，
-   确保目录下包含 bin/BinaryDelta 和 LICENSE。Rider 和打包界面会自动从这里查找。
+1. 签名打包时，如果缺少 Sparkle，脚本会下载并校验官方发行包，再解压到
+   ~/Library/Application Support/WarrenqF1/Sparkle。后续复用此目录中的 bin/BinaryDelta 和 LICENSE。
    使用其他目录时，可设置 MAC_BINARY_DELTA_TOOL 为工具的绝对路径。
+   下载、校验或解压失败时会显示原因并继续生成全量包。
    工具的架构须覆盖目标客户端。若发行包根目录没有 LICENSE，设置 MAC_BINARY_DELTA_LICENSE 指向许可证。
    打包脚本会将工具和许可证随新应用分发。已安装的旧版升级器会先通过全量 DMG 获得新版升级器。
 2. 保留上一次实际发布的已签名 DMG 在同架构的 OutputPatchPackage；也可设置 MAC_DELTA_BASE_DMG

@@ -433,7 +433,7 @@ try {
 	Move-MacAiResources -MacOsDirectory $macOsDirectory -ResourcesDirectory $resourcesDirectory
 	if ($hasSigningIdentity) {
 		Move-MacPublishedResources -MacOsDirectory $macOsDirectory -ResourcesDirectory $resourcesDirectory
-		$deltaToolPath = Resolve-MacBinaryDeltaTool
+		$deltaToolPath = Initialize-MacBinaryDeltaTool
 		if ($deltaToolPath) {
 			$tool = (Get-Item -LiteralPath $deltaToolPath -ErrorAction Stop).FullName
 			$license = $env:MAC_BINARY_DELTA_LICENSE
