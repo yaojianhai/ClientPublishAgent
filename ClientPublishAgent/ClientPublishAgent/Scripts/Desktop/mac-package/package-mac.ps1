@@ -433,8 +433,9 @@ try {
 	Move-MacAiResources -MacOsDirectory $macOsDirectory -ResourcesDirectory $resourcesDirectory
 	if ($hasSigningIdentity) {
 		Move-MacPublishedResources -MacOsDirectory $macOsDirectory -ResourcesDirectory $resourcesDirectory
-		if (-not [string]::IsNullOrWhiteSpace($env:MAC_BINARY_DELTA_TOOL)) {
-			$tool = (Get-Item -LiteralPath $env:MAC_BINARY_DELTA_TOOL -ErrorAction Stop).FullName
+		$deltaToolPath = Resolve-MacBinaryDeltaTool
+		if ($deltaToolPath) {
+			$tool = (Get-Item -LiteralPath $deltaToolPath -ErrorAction Stop).FullName
 			$license = $env:MAC_BINARY_DELTA_LICENSE
 			if ([string]::IsNullOrWhiteSpace($license)) {
 				$license = Join-Path (Split-Path -Parent (Split-Path -Parent $tool)) 'LICENSE'

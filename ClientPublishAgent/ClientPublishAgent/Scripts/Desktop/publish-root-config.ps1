@@ -63,6 +63,15 @@ function Resolve-DesktopOssHost {
 	return $baseAddress.TrimEnd('/') + "/" + $RuntimeIdentifier
 }
 
+function Resolve-MacBinaryDeltaTool {
+	if (-not [string]::IsNullOrWhiteSpace($env:MAC_BINARY_DELTA_TOOL)) { return $env:MAC_BINARY_DELTA_TOOL }
+	if (-not $IsMacOS) { return }
+	$profileDirectory = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+	if (-not $profileDirectory) { return }
+	$tool = Join-Path $profileDirectory 'Library/Application Support/WarrenqF1/Sparkle/bin/BinaryDelta'
+	if (Test-Path -LiteralPath $tool -PathType Leaf) { return $tool }
+}
+
 function Write-MergedDesktopUpgradeFeed {
 	param([string]$ExistingPath, [string]$NewJson, [string]$OutputPath, [string]$RecordKey = "PacketName")
 

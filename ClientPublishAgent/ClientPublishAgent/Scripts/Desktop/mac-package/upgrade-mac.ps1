@@ -104,20 +104,24 @@ if (-not [string]::IsNullOrWhiteSpace($SigningIdentity)) {
 						Url = $OssHost.TrimEnd('/') + '/' + [Uri]::EscapeDataString($packageName)
 						PubTime = [DateTimeOffset]::UtcNow.ToString('O')
 					}
-					if (-not [string]::IsNullOrWhiteSpace($env:MAC_BINARY_DELTA_TOOL)) {
+					$deltaTool = Resolve-MacBinaryDeltaTool
+					if ($deltaTool) {
 						$baselineDmg = $env:MAC_DELTA_BASE_DMG
 						if ([string]::IsNullOrWhiteSpace($baselineDmg)) {
 							$previous = @(Get-ChildItem -LiteralPath $patchOutputDirectory -File -Filter "app_v*_to_v$CurrentVersion.dmg")
 							if ($previous.Count -eq 1) { $baselineDmg = $previous[0].FullName }
+							elseif ($previous.Count -gt 1) {
+								Write-Warning "找到多个 $CurrentVersion 的基准 DMG，请设置 MAC_DELTA_BASE_DMG 指向实际发布的文件。"
+							}
 						}
 						if ([string]::IsNullOrWhiteSpace($baselineDmg)) {
-							Write-Host "未找到 $CurrentVersion 的已发布 DMG，本次提供全量升级。"
+							Write-Warning "无法确定 $CurrentVersion 的已发布 DMG，本次只生成全量升级包。查找目录：$patchOutputDirectory。也可设置 MAC_DELTA_BASE_DMG。"
 						}
 						else {
 							$deltaWork = Join-Path $patchOutputDirectory (".mac-delta-" + [guid]::NewGuid().ToString("N"))
 							try {
 								. (Join-Path $PSScriptRoot 'mac-bundle-delta.ps1')
-								$deltaImage = New-MacBundleDelta -Tool $env:MAC_BINARY_DELTA_TOOL -BaselineDmg $baselineDmg -TargetDmg $dmgFile `
+								$deltaImage = New-MacBundleDelta -Tool $deltaTool -BaselineDmg $baselineDmg -TargetDmg $dmgFile `
 									-WorkDirectory $deltaWork -Identity $SigningIdentity -BundleIdentifier $BundleIdentifier `
 									-CurrentVersion $CurrentVersion -NextVersion $NextVersion
 								if ((Get-Item -LiteralPath $deltaImage).Length -lt (Get-Item -LiteralPath $dmgFile).Length) {
@@ -135,6 +139,9 @@ if (-not [string]::IsNullOrWhiteSpace($SigningIdentity)) {
 							}
 							catch { Write-Warning "生成 macOS 差分包失败，本次提供全量升级。$($_.Exception.Message)" }
 						}
+					}
+					else {
+						Write-Warning '未找到 BinaryDelta，本次只生成全量升级包。请在 ~/Library/Application Support/WarrenqF1/Sparkle 放置官方发行包内容，或设置 MAC_BINARY_DELTA_TOOL。'
 					}
 					Write-MergedDesktopUpgradeFeed -ExistingPath $feedPath -NewJson (ConvertTo-Json -InputObject $record -Compress) `
 						-OutputPath $tmpFeed -RecordKey "Version"
