@@ -228,9 +228,11 @@ function Initialize-MacBundledNativeSignatures {
 	$PSNativeCommandUseErrorActionPreference = $false
 	$nodeExecutable = Join-Path $MacOsDirectory 'WarrenqAIEngine/node/node'
 	$sevenZipExecutable = Join-Path $MacOsDirectory 'WarrenqAIEngine/7zz'
+	$deltaTool = Join-Path $MacOsDirectory 'update/BinaryDelta'
 	$thirdPartyTools = @(
-		$sevenZipExecutable,
+		$sevenZipExecutable
 		$nodeExecutable
+		if (Test-Path -LiteralPath $deltaTool -PathType Leaf) { $deltaTool }
 	)
 	$nativeFiles = @(
 		$thirdPartyTools
@@ -295,7 +297,7 @@ function Initialize-MacBundledNativeSignatures {
 		$arguments = @('--timestamp', '--sign', $Identity)
 		if ($candidate.Mode -ne 'SignUnsigned') { $arguments += '--force' }
 		if ($candidate.Mode -eq 'ReplaceVendor') { $arguments += '--preserve-metadata=identifier' }
-		if ($candidate.Path -eq $sevenZipExecutable) { $arguments += @('--options', 'runtime') }
+		if ($candidate.Path -in @($sevenZipExecutable, $deltaTool)) { $arguments += @('--options', 'runtime') }
 		$arguments += $candidate.Path
 		Invoke-NativeCommand -Name 'codesign' -Arguments $arguments
 		Invoke-NativeCommand -Name 'codesign' -Arguments @('--verify', '--strict', '--all-architectures', '-R', "=$($candidate.Requirement)", $candidate.Path)
@@ -431,6 +433,24 @@ try {
 	Move-MacAiResources -MacOsDirectory $macOsDirectory -ResourcesDirectory $resourcesDirectory
 	if ($hasSigningIdentity) {
 		Move-MacPublishedResources -MacOsDirectory $macOsDirectory -ResourcesDirectory $resourcesDirectory
+		if (-not [string]::IsNullOrWhiteSpace($env:MAC_BINARY_DELTA_TOOL)) {
+			$tool = (Get-Item -LiteralPath $env:MAC_BINARY_DELTA_TOOL -ErrorAction Stop).FullName
+			$license = $env:MAC_BINARY_DELTA_LICENSE
+			if ([string]::IsNullOrWhiteSpace($license)) {
+				$license = Join-Path (Split-Path -Parent (Split-Path -Parent $tool)) 'LICENSE'
+			}
+			if (-not (Test-Path -LiteralPath $license -PathType Leaf)) {
+				throw '找不到 BinaryDelta 的许可证文件，请设置 MAC_BINARY_DELTA_LICENSE。'
+			}
+			$architectures = (& lipo -archs $tool).Trim() -split '\s+'
+			if ($LASTEXITCODE -ne 0 -or $architectures -notcontains $expectedArchitecture) {
+				throw "BinaryDelta 不支持目标架构 $expectedArchitecture：$tool"
+			}
+			$bundledTool = Join-Path $macOsDirectory 'update/BinaryDelta'
+			Copy-Item -LiteralPath $tool -Destination $bundledTool
+			Set-ExecutablePermission -Path $bundledTool
+			Copy-Item -LiteralPath $license -Destination (Join-Path $resourcesDirectory 'BinaryDelta-LICENSE.txt')
+		}
 	}
 	Copy-Item -LiteralPath $iconFile -Destination (Join-Path $resourcesDirectory "warrenq.icns") -Force
 

@@ -113,6 +113,10 @@ if [ "$refresh" -eq 1 ]; then
 	temporary_dir=$(mktemp -d "$runtime_parent/.install.XXXXXX")
 	trap 'if [ -e "$temporary_dir/old" ] && [ ! -e "$application_dir" ]; then mv -- "$temporary_dir/old" "$application_dir"; fi; rm -rf -- "$temporary_dir"' EXIT
 	cp -R -- "$source_dir" "$temporary_dir/new"
+	network_settings="$application_dir/network-settings.json"
+	if [ -f "$network_settings" ] && [ ! -L "$network_settings" ]; then
+		cp -p -- "$network_settings" "$temporary_dir/new/network-settings.json"
+	fi
 	if [ -e "$application_dir" ]; then
 		mv -- "$application_dir" "$temporary_dir/old"
 	fi
@@ -121,6 +125,10 @@ if [ "$refresh" -eq 1 ]; then
 	trap - EXIT
 fi
 printf '%s\n' "$package_version" > "$package_marker"
+default_runtime="$HOME/.local/share/WarrenqF1"
+if [ "$runtime_parent" != "$default_runtime" ] && mkdir -p -- "$default_runtime"; then
+	printf '%s\n' "$runtime_parent" > "$default_runtime/.deb-runtime-path" || :
+fi
 flock -u 9
 exec 9>&-
 # Keep package identity after copying to the writable runtime, including updater and AI children.
@@ -237,6 +245,23 @@ case "$1" in
 				case "$user_id" in ''|*[!0-9]*) continue ;; esac
 				if [ "$user_id" -lt 1000 ] || [ ! -d "$user_home" ]; then continue; fi
 				case "$login_shell" in */nologin|*/false|'') continue ;; esac
+				if command -v runuser >/dev/null 2>&1; then
+					runuser -u "$user_name" -- env HOME="$user_home" sh -ec '
+						default_runtime="$HOME/.local/share/WarrenqF1"
+						remove_settings() {
+							case "$1" in /*/WarrenqF1) ;; *) return 0 ;; esac
+							if [ -f "$1/.deb-version" ]; then
+								rm -f -- "$1/application/network-settings.json"
+							fi
+						}
+						remove_settings "$default_runtime"
+						if [ -f "$default_runtime/.deb-runtime-path" ] &&
+							IFS= read -r extra_runtime < "$default_runtime/.deb-runtime-path"; then
+							remove_settings "$extra_runtime"
+							rm -f -- "$default_runtime/.deb-runtime-path"
+						fi
+					' || printf 'warrenqf1: network settings cleanup failed for user %s.\n' "$user_name" >&2
+				fi
 				desktop_directory=''
 				if command -v xdg-user-dir >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1; then
 					if desktop_directory=$(runuser -u "$user_name" -- env HOME="$user_home" xdg-user-dir DESKTOP 2>/dev/null) && [ ! -d "$desktop_directory" ]; then desktop_directory=''; fi

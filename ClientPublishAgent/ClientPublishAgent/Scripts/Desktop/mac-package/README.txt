@@ -10,6 +10,17 @@ app_v旧版本_to_v新版本.dmg 和 mac_app_update.json。将两者发布到对
 整个应用包，更新时替换 .app。首次迁移需要用新版公证 DMG 安装一次，从该版本开始自动更新。
 原有 oss_config.json 只供旧版差分更新使用，迁移发布时应与新版清单区分。
 
+启用已签名应用的差分升级
+
+1. 在打包 Mac 上从 Sparkle 官方发行包取出 bin/BinaryDelta，设置 MAC_BINARY_DELTA_TOOL 为其绝对路径。
+   工具的架构须覆盖目标客户端。若发行包根目录没有 LICENSE，设置 MAC_BINARY_DELTA_LICENSE 指向许可证。
+   打包脚本会将工具和许可证随新应用分发。已安装的旧版升级器会先通过全量 DMG 获得新版升级器。
+2. 保留上一次实际发布的已签名 DMG 在同架构的 OutputPatchPackage；也可设置 MAC_DELTA_BASE_DMG
+   指向该架构、当前版本的正式 DMG。差分以已发布产物为基准。
+3. 脚本重建新版并验证签名、公证票据。只有差分比全量 DMG 小才会写入清单的 Delta 字段。
+   发布时上传完整 DMG、可选的 *.delta.dmg，再更新 HTTPS 上的 mac_app_update.json。
+   未匹配基准或差分下载、验签、重建失败时，升级器会继续使用同一清单中的全量 DMG。
+
 工具随仓库提供，构建和发布时会复制到输出目录的 Scripts/Desktop/mac-package。
 升级脚本根据 uname -m 选择可在当前环境执行的工具，而不是根据目标安装包的架构选择。
 只有目标版本高于当前版本且 OldRelease 中已有上一版文件时，才需要执行差分工具。

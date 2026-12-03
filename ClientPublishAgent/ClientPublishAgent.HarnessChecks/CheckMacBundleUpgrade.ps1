@@ -4,8 +4,12 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ('mac-bundle-upgrade-' + [guid]::Ne
 $mac = Join-Path $root 'mac-package'
 $staging = Join-Path $root 'StagingRelease'
 $updates = Join-Path $root 'OutputPatchPackage'
+$oldDeltaTool = $env:MAC_BINARY_DELTA_TOOL
+$oldBaseline = $env:MAC_DELTA_BASE_DMG
 New-Item -ItemType Directory -Path $mac, $staging, $updates | Out-Null
 try {
+	$env:MAC_BINARY_DELTA_TOOL = $null
+	$env:MAC_DELTA_BASE_DMG = $null
 	Copy-Item -LiteralPath (Join-Path $desktop 'mac-package/upgrade-mac.ps1') -Destination $mac
 	Copy-Item -LiteralPath (Join-Path $desktop 'publish-root-config.ps1') -Destination $root
 	Set-Content -LiteralPath (Join-Path $root 'backup-staging-release.ps1') -Value 'function Backup-StagingRelease {}'
@@ -16,7 +20,7 @@ if ($SigningIdentity -ne 'test identity' -or $NotaryKeychainProfile -ne 'test pr
 if (Test-Path -LiteralPath (Join-Path $RootDirectory 'fail')) { throw 'Simulated notarization failure.' }
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $version = (Get-Content -LiteralPath (Join-Path $PublishDirectory 'generalupdate.manifest.json') -Raw | ConvertFrom-Json).clientVersion
-Set-Content -LiteralPath (Join-Path $OutputDirectory "WarrenqF1-$version-$RuntimeIdentifier.dmg") -Value "signed $version"
+Set-Content -LiteralPath (Join-Path $OutputDirectory "WarrenqF1-$version-$RuntimeIdentifier.dmg") -Value ("signed $version " * 10)
 '@
 	function uname { $global:LASTEXITCODE = 0; return 'arm64' }
 	$params = @{
@@ -35,6 +39,19 @@ Set-Content -LiteralPath (Join-Path $OutputDirectory "WarrenqF1-$version-$Runtim
 	if ((Get-Content -LiteralPath (Join-Path $updates 'oss_config.json')).Trim() -ne 'legacy feed') { throw 'Legacy update feed was overwritten.' }
 	$params.CurrentVersion = '1.0.1'
 	$params.NextVersion = '1.0.2'
+	$env:MAC_BINARY_DELTA_TOOL = 'fixture-binary-delta'
+	Set-Content -LiteralPath (Join-Path $mac 'mac-bundle-delta.ps1') -Value @'
+function New-MacBundleDelta {
+	param($Tool,$BaselineDmg,$TargetDmg,$WorkDirectory,$Identity,$BundleIdentifier,$CurrentVersion,$NextVersion)
+	if ($Tool -cne 'fixture-binary-delta' -or (Split-Path $BaselineDmg -Leaf) -cne 'app_v1.0.0_to_v1.0.1.dmg') {
+		throw 'Expected the previously released signed DMG as baseline.'
+	}
+	[void][IO.Directory]::CreateDirectory($WorkDirectory)
+	$image = Join-Path $WorkDirectory 'bundle.delta.dmg'
+	[IO.File]::WriteAllText($image, 'delta')
+	return $image
+}
+'@
 	& (Join-Path $mac 'upgrade-mac.ps1') @params
 	& (Join-Path $mac 'upgrade-mac.ps1') @params
 	$original = Get-Content -LiteralPath $feed -Raw
@@ -42,6 +59,12 @@ Set-Content -LiteralPath (Join-Path $OutputDirectory "WarrenqF1-$version-$Runtim
 	if ($history.Count -ne 2 -or ($history.Version -join ',') -cne '1.0.1,1.0.2' -or
 		$history[0].Hash -ne $record.Hash -or -not (Test-Path -LiteralPath $payload -PathType Leaf)) {
 		throw 'macOS update history was lost, reordered, or duplicated.'
+	}
+	$delta = $history[1].Delta
+	$deltaFile = Join-Path $updates ([IO.Path]::GetFileName(([Uri]$delta.Url).AbsolutePath))
+	if ($delta.FromVersion -cne '1.0.1' -or $delta.Hash -ne (Get-FileHash -LiteralPath $deltaFile).Hash -or
+		$history[1].Url -cne 'https://example.test/osx-arm64/app_v1.0.1_to_v1.0.2.dmg') {
+		throw 'Missing verified delta metadata or compatible full fallback.'
 	}
 	Set-Content -LiteralPath (Join-Path $root 'fail') -Value ''
 	$params.CurrentVersion = '1.0.2'
@@ -54,6 +77,7 @@ Set-Content -LiteralPath (Join-Path $OutputDirectory "WarrenqF1-$version-$Runtim
 	if ((Get-Content -LiteralPath $feed -Raw) -cne $original -or
 		(Test-Path -LiteralPath (Join-Path $updates 'app_v1.0.2_to_v1.0.3.dmg'))) { throw 'Unverified release changed the update feed.' }
 	Remove-Item -LiteralPath (Join-Path $root 'fail')
+	$env:MAC_BINARY_DELTA_TOOL = $null
 	[IO.File]::WriteAllText($feed, '[{"Version":')
 	try {
 		& (Join-Path $mac 'upgrade-mac.ps1') @params
@@ -62,8 +86,17 @@ Set-Content -LiteralPath (Join-Path $OutputDirectory "WarrenqF1-$version-$Runtim
 	catch { if ($_.Exception.Message -notlike '升级清单 JSON 无效*') { throw } }
 	if ([IO.File]::ReadAllText($feed) -cne '[{"Version":' -or
 		(Test-Path -LiteralPath (Join-Path $updates 'app_v1.0.2_to_v1.0.3.dmg'))) { throw 'Invalid history was overwritten.' }
+	[IO.File]::WriteAllText($feed, $original)
+	$env:MAC_BINARY_DELTA_TOOL = 'fixture-binary-delta'
+	Set-Content -LiteralPath (Join-Path $mac 'mac-bundle-delta.ps1') -Value 'function New-MacBundleDelta { throw "Simulated patch validation failure." }'
+	& (Join-Path $mac 'upgrade-mac.ps1') @params
+	$latest = ([IO.File]::ReadAllText($feed) | ConvertFrom-Json -NoEnumerate)[-1]
+	if ($latest.Version -cne '1.0.3' -or $latest.Delta -or
+		-not (Test-Path -LiteralPath (Join-Path $updates 'app_v1.0.2_to_v1.0.3.dmg'))) { throw 'Patch failure blocked full update fallback.' }
 	Write-Host 'macOS complete bundle upgrade checks passed.'
 }
 finally {
+	$env:MAC_BINARY_DELTA_TOOL = $oldDeltaTool
+	$env:MAC_DELTA_BASE_DMG = $oldBaseline
 	if ((Resolve-Path -LiteralPath $root).Path -eq $root) { Remove-Item -LiteralPath $root -Recurse -Force }
 }

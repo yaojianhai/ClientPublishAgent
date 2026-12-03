@@ -94,6 +94,7 @@ if (-not [string]::IsNullOrWhiteSpace($SigningIdentity)) {
 				$tmpPackage = $finalPackage + ".$([guid]::NewGuid().ToString('N')).tmp"
 				$feedPath = Join-Path $patchOutputDirectory "mac_app_update.json"
 				$tmpFeed = $feedPath + ".$([guid]::NewGuid().ToString('N')).tmp"
+				$deltaWork = $null
 				try {
 					Copy-Item -LiteralPath $dmgFile -Destination $tmpPackage
 					$record = [ordered]@{
@@ -103,6 +104,38 @@ if (-not [string]::IsNullOrWhiteSpace($SigningIdentity)) {
 						Url = $OssHost.TrimEnd('/') + '/' + [Uri]::EscapeDataString($packageName)
 						PubTime = [DateTimeOffset]::UtcNow.ToString('O')
 					}
+					if (-not [string]::IsNullOrWhiteSpace($env:MAC_BINARY_DELTA_TOOL)) {
+						$baselineDmg = $env:MAC_DELTA_BASE_DMG
+						if ([string]::IsNullOrWhiteSpace($baselineDmg)) {
+							$previous = @(Get-ChildItem -LiteralPath $patchOutputDirectory -File -Filter "app_v*_to_v$CurrentVersion.dmg")
+							if ($previous.Count -eq 1) { $baselineDmg = $previous[0].FullName }
+						}
+						if ([string]::IsNullOrWhiteSpace($baselineDmg)) {
+							Write-Host "未找到 $CurrentVersion 的已发布 DMG，本次提供全量升级。"
+						}
+						else {
+							$deltaWork = Join-Path $patchOutputDirectory (".mac-delta-" + [guid]::NewGuid().ToString("N"))
+							try {
+								. (Join-Path $PSScriptRoot 'mac-bundle-delta.ps1')
+								$deltaImage = New-MacBundleDelta -Tool $env:MAC_BINARY_DELTA_TOOL -BaselineDmg $baselineDmg -TargetDmg $dmgFile `
+									-WorkDirectory $deltaWork -Identity $SigningIdentity -BundleIdentifier $BundleIdentifier `
+									-CurrentVersion $CurrentVersion -NextVersion $NextVersion
+								if ((Get-Item -LiteralPath $deltaImage).Length -lt (Get-Item -LiteralPath $dmgFile).Length) {
+									$deltaHash = (Get-FileHash -LiteralPath $deltaImage -Algorithm SHA256).Hash.ToLowerInvariant()
+									$deltaName = "delta_v$($CurrentVersion)_to_v$NextVersion-$deltaHash.delta.dmg"
+									[IO.File]::Move($deltaImage, (Join-Path $patchOutputDirectory $deltaName), $true)
+									$record.Delta = [ordered]@{
+										FromVersion = $CurrentVersion
+										Hash = $deltaHash
+										Url = $OssHost.TrimEnd('/') + '/' + [Uri]::EscapeDataString($deltaName)
+									}
+									Write-Host "macOS 差分升级包已生成：$deltaName"
+								}
+								else { Write-Host '差分包没有节省下载体积，本次提供全量升级。' }
+							}
+							catch { Write-Warning "生成 macOS 差分包失败，本次提供全量升级。$($_.Exception.Message)" }
+						}
+					}
 					Write-MergedDesktopUpgradeFeed -ExistingPath $feedPath -NewJson (ConvertTo-Json -InputObject $record -Compress) `
 						-OutputPath $tmpFeed -RecordKey "Version"
 					Publish-DesktopUpgradePackage -PreparedPackage $tmpPackage -PackagePath $finalPackage `
@@ -111,6 +144,10 @@ if (-not [string]::IsNullOrWhiteSpace($SigningIdentity)) {
 				finally {
 					foreach ($tempFile in $tmpPackage, $tmpFeed) {
 						if (Test-Path -LiteralPath $tempFile) { Remove-Item -LiteralPath $tempFile -Force }
+					}
+					if ($deltaWork -and (Test-Path -LiteralPath $deltaWork) -and
+						(Resolve-Path -LiteralPath $deltaWork).Path -ceq [IO.Path]::GetFullPath($deltaWork)) {
+						Remove-Item -LiteralPath $deltaWork -Recurse -Force
 					}
 				}
 				Write-Host "macOS 完整升级映像和更新清单生成完成：$patchOutputDirectory"
