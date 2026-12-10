@@ -1,4 +1,4 @@
-﻿param(
+param(
 	[ValidateSet("osx-arm64", "osx-x64")]
 	[string]$RuntimeIdentifier,
 	[string]$RootDirectory,
@@ -169,7 +169,7 @@ function Sign-OwnMacCode {
 	}
 	$teamIdentifier = Get-MacSigningTeamId -Path $updater -Architecture $Architecture
 	Initialize-MacBundledNativeSignatures -AppBundle $AppBundle -MacOsDirectory $MacOsDirectory -Identity $Identity -TeamIdentifier $teamIdentifier
-	Invoke-NativeCommand -Name 'codesign' -Arguments @('--force', '--options', 'runtime', '--timestamp', '--sign', $Identity, $AppBundle)
+	Invoke-NativeCommand -Name 'codesign' -Arguments @('--force', '--options', 'runtime', '--timestamp', '--entitlements', (Join-Path $PSScriptRoot 'microphone.entitlements'), '--sign', $Identity, $AppBundle)
 }
 
 function Get-MacSigningTeamId {
@@ -482,6 +482,8 @@ try {
 	<string>$Version</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>12.0</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>小Q助手需要使用麦克风，将您的语音转换为输入内容。</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoadsInWebContent</key>
