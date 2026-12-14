@@ -408,14 +408,6 @@ FunctionEnd
 Function onClickins
     ${NSD_GetText} $Txt_Browser  $R0
     ClearErrors
-    ${WordFind} $R0 "\" -1 $R1
-    StrLen $1 $R1
-    ${If} $R1 == '${PRODUCT_INSTALL_DIR}'
-    ${ElseIf} $1 == 2
-        StrCpy $0 "$0${PRODUCT_INSTALL_DIR}"
-    ${Else}
-        StrCpy $0 "$0\${PRODUCT_INSTALL_DIR}"
-    ${EndIf}
     CreateDirectory "$R0"
     IfErrors 0 +3
     MessageBox MB_ICONINFORMATION|MB_OK "无法创建安装目录：$R0"
@@ -486,9 +478,9 @@ Function onClickSelectPath
     Pop $0
     ${IfNot} $0 == error
         ${WordFind} $0 "\" -1 $R1
-        StrLen $1 $R1
+        StrCpy $1 $0 1 -1
         ${If} $R1 == '${PRODUCT_INSTALL_DIR}'
-        ${ElseIf} $1 == 2
+        ${ElseIf} $1 == "\"
             StrCpy $0 "$0${PRODUCT_INSTALL_DIR}"
         ${Else}
             StrCpy $0 "$0\${PRODUCT_INSTALL_DIR}"
