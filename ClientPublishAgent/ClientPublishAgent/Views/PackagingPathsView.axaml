@@ -22,23 +22,26 @@
             </StackPanel>
             <StackPanel x:Name="WindowsOutputSection" Spacing="8" IsVisible="{Binding IsWindowsHost}">
                 <TextBlock Text="Windows 打包输出根目录（保存至 Scripts/Desktop/win-package/publish-config.json）：" TextWrapping="Wrap" />
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                    <TextBox Text="{Binding PublishRootDirectory}" PlaceholderText="例如 D:\Publish\WarrenqF1\win-x64" />
+                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                    <TextBox x:Name="WindowsOutputPath" Text="{Binding PublishRootDirectory}" PlaceholderText="例如 D:\Publish\WarrenqF1\win-x64" />
                     <Button Grid.Column="1" Content="保存输出目录" Command="{Binding SavePublishRootCommand}" MinWidth="120" />
+                    <Button Grid.Column="2" Content="打开文件夹" Tag="{Binding #WindowsOutputPath.Text}" Click="OpenOutputDirectory" />
                 </Grid>
             </StackPanel>
             <StackPanel x:Name="LinuxOutputSection" Spacing="8" IsVisible="{Binding IsLinuxHost}">
                 <TextBlock Text="Linux 打包输出基础目录（自动追加 linux-x64/linux-arm64）：" TextWrapping="Wrap" />
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                    <TextBox Text="{Binding LinuxPublishRootDirectory}" PlaceholderText="例如 /data/publish" />
+                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                    <TextBox x:Name="LinuxOutputPath" Text="{Binding LinuxPublishRootDirectory}" PlaceholderText="例如 /data/publish" />
                     <Button Grid.Column="1" Content="保存 Linux 目录" Command="{Binding SaveLinuxPublishRootCommand}" MinWidth="120" />
+                    <Button Grid.Column="2" Content="打开文件夹" Tag="{Binding #LinuxOutputPath.Text}" Click="OpenOutputDirectory" />
                 </Grid>
             </StackPanel>
             <StackPanel x:Name="MacOSOutputSection" Spacing="8" IsVisible="{Binding IsMacOSHost}">
                 <TextBlock Text="macOS 打包输出基础目录（自动追加 osx-x64/osx-arm64）：" TextWrapping="Wrap" />
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                    <TextBox Text="{Binding MacOSPublishRootDirectory}" PlaceholderText="例如 /Users/Shared/publish" />
+                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                    <TextBox x:Name="MacOSOutputPath" Text="{Binding MacOSPublishRootDirectory}" PlaceholderText="例如 /Users/Shared/publish" />
                     <Button Grid.Column="1" Content="保存 macOS 目录" Command="{Binding SaveMacOSPublishRootCommand}" MinWidth="120" />
+                    <Button Grid.Column="2" Content="打开文件夹" Tag="{Binding #MacOSOutputPath.Text}" Click="OpenOutputDirectory" />
                 </Grid>
             </StackPanel>
         </StackPanel>
