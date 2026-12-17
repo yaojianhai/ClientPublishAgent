@@ -12,7 +12,7 @@ function Save-MacDmgNotaryCheckpoint {
 }
 
 function New-MacDmgNotaryCheckpoint {
-	param([string]$DmgPath, [string]$RootDirectory, [string]$Profile)
+	param([string]$DmgPath, [string]$RootDirectory, [string]$Profile, [string]$Identity, [string]$Bundle, [string]$StagingHash)
 
 	$directory = Join-Path $RootDirectory ('.mac-notary-' + [guid]::NewGuid().ToString('N'))
 	New-Item -ItemType Directory -Path $directory | Out-Null
@@ -22,6 +22,9 @@ function New-MacDmgNotaryCheckpoint {
 		FileName = [IO.Path]::GetFileName($DmgPath)
 		Sha256 = (Get-FileHash -LiteralPath $DmgPath -Algorithm SHA256).Hash
 		Profile = $Profile
+		Identity = $Identity
+		Bundle = $Bundle
+		StagingHash = $StagingHash
 		SubmissionName = ''
 		SubmissionId = ''
 		Accepted = $false

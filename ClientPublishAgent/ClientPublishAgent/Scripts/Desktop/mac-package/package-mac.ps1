@@ -552,7 +552,9 @@ try {
 		Write-Host "使用 Developer ID 身份签名 DMG：$SigningIdentity"
 		Invoke-NativeCommand -Name "codesign" -Arguments @("--force", "--timestamp", "--sign", $SigningIdentity, "--identifier", $diskImageIdentifier, $pendingDmgFile)
 		Invoke-NativeCommand -Name "codesign" -Arguments @("--verify", "--strict", $pendingDmgFile)
-		$checkpointPath = New-MacDmgNotaryCheckpoint -DmgPath $pendingDmgFile -RootDirectory $RootDirectory -Profile $NotaryKeychainProfile
+		Write-Host '[阶段] 等待 DMG 公证'
+		. (Join-Path (Split-Path -Parent $PSScriptRoot) 'publish-openclaw.ps1')
+		$checkpointPath = New-MacDmgNotaryCheckpoint -DmgPath $pendingDmgFile -RootDirectory $RootDirectory -Profile $NotaryKeychainProfile -Identity $SigningIdentity -Bundle $BundleIdentifier -StagingHash (Get-OpenClawTreeHash $PublishDirectory)
 		Complete-MacDmgNotarization -CheckpointPath $checkpointPath -OutputDirectory $OutputDirectory
 		return
 	}

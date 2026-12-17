@@ -12,6 +12,7 @@ try {
 	Set-Content -LiteralPath (Join-Path $desktop 'backup-staging-release.ps1') -Value 'function Backup-StagingRelease { param($StagingDirectory, $Version) }'
 	Set-Content -LiteralPath (Join-Path $desktop 'publish-root-config.ps1') -Value 'function Resolve-DesktopPublishRootDirectory { param($RuntimeIdentifier, $RepositoryRoot, $RootDirectory) return $RootDirectory }'
 	Set-Content -LiteralPath (Join-Path $win 'publish-config.ps1') -Value 'function Get-WindowsPublishRootDirectory { return $env:REFRESH_FIXTURE_OUTPUT }'
+	Set-Content -LiteralPath (Join-Path $win 'release-windows.ps1') -Value 'function Assert-WindowsRelease {}'
 	$fakePublish = 'param($RuntimeIdentifier, $RootDirectory, $SourceDirectory, $PublishAot, $RefreshOpenClaw, $RefreshNodeModules) Set-Content -LiteralPath (Join-Path $env:REFRESH_FIXTURE_OUTPUT "arguments.txt") -Value "$RefreshOpenClaw,$RefreshNodeModules"; $global:LASTEXITCODE = 0'
 	$fakeUpgrade = 'param($CurrentVersion, $NextVersion, $RootDirectory, $BackupStagingRelease, $RuntimeIdentifier, $OssHost, $SourceDirectory) Set-Content -LiteralPath (Join-Path $env:REFRESH_FIXTURE_OUTPUT "StagingRelease\generalupdate.manifest.json") -Value ''{"clientVersion":"1.0.1"}''; $global:LASTEXITCODE = 0'
 	foreach ($platform in @(@{ Dir = $win; Publish = 'publish-win-x64.ps1'; Upgrade = 'upgrade-win-x64.ps1' }, @{ Dir = $mac; Publish = 'publish-mac.ps1'; Upgrade = 'upgrade-mac.ps1' })) {

@@ -3,7 +3,6 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:vm="using:ClientPublishAgent.ViewModels"
-             xmlns:r="using:ClientPublishAgent.Resources"
              mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="450"
              x:Class="ClientPublishAgent.Views.MainView"
              x:DataType="vm:MainViewModel">
@@ -13,44 +12,81 @@
 
     <Grid RowDefinitions="Auto,*,Auto" Margin="24" RowSpacing="16">
         <StackPanel Spacing="4">
-            <TextBlock Text="个人工作平台" FontSize="26" FontWeight="Bold" />
-            <TextBlock Text="跨平台任务插件 · 原生主机限制 · MarketServer" />
+            <TextBlock Text="手工跨平台打包" FontSize="26" FontWeight="Bold" />
+            <TextBlock Text="勾选目标架构，按架构设置升级版本。双选时并行打包，共用一次源码拉取和依赖下载。" TextWrapping="Wrap" />
         </StackPanel>
 
         <Grid Grid.Row="1" ColumnDefinitions="360,*" ColumnSpacing="24">
             <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto">
                 <StackPanel Spacing="8" IsEnabled="{Binding !IsRunning}">
-                    <TextBlock Text="发布系统" FontWeight="SemiBold" />
-                    <TextBlock Text="{Binding SelectedSystem}" />
-                    <TextBlock Text="CPU 架构" FontWeight="SemiBold" />
-                    <ComboBox ItemsSource="{Binding Architectures}" SelectedItem="{Binding SelectedArchitecture}" HorizontalAlignment="Stretch" />
+                    <TextBlock Text="{Binding SelectedSystem}" FontWeight="SemiBold" FontSize="16" />
+                    <Grid ColumnDefinitions="94,*,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="8" RowSpacing="6">
+                        <TextBlock Text="CPU 架构" FontWeight="SemiBold" />
+                        <TextBlock Grid.Column="1" Text="当前版本" FontWeight="SemiBold" />
+                        <TextBlock Grid.Column="2" Text="目标版本" FontWeight="SemiBold" />
+                        <CheckBox Grid.Row="1" Content="x64" IsChecked="{Binding X64.Selected, Mode=TwoWay}" />
+                        <TextBox Grid.Row="1" Grid.Column="1" x:Name="CurrentVersionInput" Text="{Binding X64.CurrentVersion, Mode=TwoWay}" IsEnabled="{Binding X64.Selected}" />
+                        <TextBox Grid.Row="1" Grid.Column="2" x:Name="NextVersionInput" Text="{Binding X64.NextVersion, Mode=TwoWay}" IsEnabled="{Binding X64.Selected}" />
+                        <CheckBox Grid.Row="2" Content="arm64" IsChecked="{Binding Arm64.Selected, Mode=TwoWay}" />
+                        <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding Arm64.CurrentVersion, Mode=TwoWay}" IsEnabled="{Binding Arm64.Selected}" />
+                        <TextBox Grid.Row="2" Grid.Column="2" Text="{Binding Arm64.NextVersion, Mode=TwoWay}" IsEnabled="{Binding Arm64.Selected}" />
+                    </Grid>
+                    <StackPanel Spacing="2">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Text="共享依赖" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <Button Grid.Column="1" Content="打开缓存目录" Tag="{Binding CachePath}" Click="OpenPath" Padding="10,4" />
+                        </Grid>
+                        <TextBlock Text="{Binding CacheStatus}" TextWrapping="Wrap" FontSize="13" ToolTip.Tip="{Binding CachePath}" />
+                        <TextBlock Text="默认复用缓存，缺失时自动下载。" FontSize="13" Opacity="0.75" />
+                        <CheckBox x:Name="RefreshOpenClawInput" Content="重新下载 OpenClaw" IsChecked="{Binding RefreshOpenClaw, Mode=TwoWay}" />
+                        <CheckBox x:Name="RefreshNodeModulesInput" IsChecked="{Binding RefreshNodeModules, Mode=TwoWay}"><TextBlock Text="重新下载 node_modules" /></CheckBox>
+                    </StackPanel>
                     <TextBlock Text="发布类型" FontWeight="SemiBold" />
                     <ComboBox ItemsSource="{Binding ReleaseTypes}" SelectedItem="{Binding SelectedReleaseType}" HorizontalAlignment="Stretch" />
                     <CheckBox IsChecked="{Binding PublishAot}" Content="使用 Native AOT 发布（默认开启）" />
-                    <TextBlock Text="当前版本" FontWeight="SemiBold" />
-                    <TextBox x:Name="CurrentVersionInput" Text="{Binding CurrentVersion, Mode=TwoWay}" />
-                    <TextBlock Text="目标版本" FontWeight="SemiBold" />
-                    <TextBox x:Name="NextVersionInput" Text="{Binding NextVersion, Mode=TwoWay}" />
                     <TextBlock Text="macOS Developer ID Application 签名身份（可选）" FontWeight="SemiBold" IsVisible="{Binding IsMacOSSelected}" />
                     <TextBox Text="{Binding SigningIdentity}" PlaceholderText="Developer ID Application: 团队名称 (TEAMID)" IsVisible="{Binding IsMacOSSelected}" />
                     <TextBlock Text="notarytool 钥匙串配置名称" FontWeight="SemiBold" IsVisible="{Binding IsMacOSSelected}" />
                     <TextBox Text="{Binding NotaryKeychainProfile}" PlaceholderText="例如 WarrenqF1-notary" IsVisible="{Binding IsMacOSSelected}" />
                     <TextBlock Text="{Binding SigningSettingsStatus}" TextWrapping="Wrap" IsVisible="{Binding IsMacOSSelected}" />
                     <TextBlock Text="需在 Mac 钥匙串预先安装 Developer ID Application 证书，并用 xcrun notarytool store-credentials 创建配置。填写配置名称，不要填写 Apple ID 密码。两项都填写后会签名 app、提交公证、装订 app 票据，再签名、公证并装订 DMG；两项都留空则生成未签名测试包。" TextWrapping="Wrap" IsVisible="{Binding IsMacOSSelected}" />
-                    <Button Content="执行任务" Click="RunTaskClicked" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+                    <Button IsVisible="{Binding IsMacOSSelected}" Content="继续公证" Tag="notary" Click="RunTaskClicked" ToolTip.Tip="单选架构并填写原版本，继续未完成的 DMG 公证" />
+                    <Button Content="{Binding RunLabel}" IsEnabled="{Binding HasSelection}" Click="RunTaskClicked" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
                 </StackPanel>
             </ScrollViewer>
-            <Grid Grid.Column="1" RowDefinitions="Auto,*,Auto,Auto" RowSpacing="8">
-                <TextBlock Text="执行日志（仅保留最近内容）" FontWeight="SemiBold" />
-                <TextBox Grid.Row="1" Text="{Binding Log, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" ScrollViewer.VerticalScrollBarVisibility="Auto" TextChanged="ScriptLogTextChanged" />
-                <StackPanel Grid.Row="2" IsVisible="{Binding IsScriptInputAvailable}" Spacing="6">
-                    <TextBlock Text="{x:Static r:ChatText.ScriptInputHint}" TextWrapping="Wrap" />
-                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
-                        <TextBox Text="{Binding ScriptInput}" PlaceholderText="{x:Static r:ChatText.ScriptInputPlaceholder}" />
-                        <Button Grid.Column="1" Content="{x:Static r:ChatText.ScriptInputSend}" Command="{Binding SendScriptInputCommand}" />
+            <Grid Grid.Column="1" RowDefinitions="Auto,Auto,Auto,Auto,*,Auto" RowSpacing="8">
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="任务进度" FontSize="16" FontWeight="SemiBold" />
+                    <TextBlock Grid.Column="1" Text="{Binding Elapsed}" VerticalAlignment="Center" />
+                </Grid>
+                <Border Grid.Row="1" Padding="12,8" CornerRadius="6" Background="#0F168594" IsVisible="{Binding X64.Selected}">
+                    <Grid ColumnDefinitions="64,*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="6">
+                        <TextBlock Text="x64" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="{Binding X64.Stage}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <Button Grid.Column="2" Content="打开目录" Padding="8,4" Tag="{Binding X64.OutputPath}" Click="OpenPath" />
+                        <ProgressBar Grid.Row="1" Grid.ColumnSpan="3" IsVisible="{Binding X64.Busy}" IsIndeterminate="True" Height="3" Margin="0,6,0,0" />
                     </Grid>
-                </StackPanel>
-                <Button Grid.Row="3" Content="取消任务" Command="{Binding CancelCommand}" IsEnabled="{Binding IsRunning}" />
+                </Border>
+                <Border Grid.Row="2" Padding="12,8" CornerRadius="6" Background="#0F168594" IsVisible="{Binding Arm64.Selected}">
+                    <Grid ColumnDefinitions="64,*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="6">
+                        <TextBlock Text="arm64" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="{Binding Arm64.Stage}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <Button Grid.Column="2" Content="打开目录" Padding="8,4" Tag="{Binding Arm64.OutputPath}" Click="OpenPath" />
+                        <ProgressBar Grid.Row="1" Grid.ColumnSpan="3" IsVisible="{Binding Arm64.Busy}" IsIndeterminate="True" Height="3" Margin="0,6,0,0" />
+                    </Grid>
+                </Border>
+                <Grid Grid.Row="3" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
+                    <ComboBox ItemsSource="{Binding LogFilters}" SelectedItem="{Binding LogFilter}" MinWidth="120" />
+                    <CheckBox x:Name="FollowLog" Grid.Column="2" IsChecked="True" Content="跟随日志" />
+                    <Button Grid.Column="3" Content="复制日志" Click="CopyLog" />
+                </Grid>
+                <TextBox Grid.Row="4" x:Name="LogBox" Text="{Binding Log, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" ScrollViewer.VerticalScrollBarVisibility="Auto" TextChanged="ScriptLogTextChanged" />
+                <WrapPanel Grid.Row="5">
+                    <Button Content="完整日志" Tag="{Binding LogFile}" Click="OpenPath" Margin="0,0,8,4" />
+                    <Button Content="历史记录" Tag="{Binding LogFolder}" Click="OpenPath" Margin="0,0,8,4" />
+                    <Button Content="重试失败任务" Tag="retry" IsVisible="{Binding CanRetry}" Click="RunTaskClicked" Margin="0,0,8,4" />
+                    <Button Content="取消任务" Command="{Binding CancelCommand}" IsEnabled="{Binding IsRunning}" />
+                </WrapPanel>
             </Grid>
         </Grid>
         <TextBlock Grid.Row="2" Text="{Binding Status}" TextWrapping="Wrap" />

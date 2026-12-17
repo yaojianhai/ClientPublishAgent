@@ -16,6 +16,12 @@ function Backup-StagingRelease {
 		throw "备份目录已存在，未覆盖：$backupDirectory"
 	}
 
-	Copy-Item -LiteralPath $StagingDirectory -Destination $backupDirectory -Recurse
+	$temporary = Join-Path (Split-Path -Parent $StagingDirectory) ('.backup-' + [guid]::NewGuid().ToString('N'))
+	try {
+		Copy-Item -LiteralPath $StagingDirectory -Destination $temporary -Recurse -Force -ErrorAction Stop
+		[IO.Directory]::Move($temporary, $backupDirectory)
+	} finally {
+		if ([IO.Directory]::Exists($temporary)) { Remove-Item -LiteralPath $temporary -Recurse -Force -ErrorAction Continue }
+	}
 	Write-Host "已备份暂存发布目录：$backupDirectory"
 }

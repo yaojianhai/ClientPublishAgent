@@ -45,7 +45,7 @@ public sealed class WindowsPublishConfigStore
 			!string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment))
 			throw new ArgumentException("请输入不包含账号、查询参数或片段的 HTTP/HTTPS 升级基础地址。", nameof(value));
 		var lastSegment = uri.AbsolutePath.TrimEnd('/').Split('/').Last();
-		if (lastSegment is "win-x64" or "linux-x64" or "linux-arm64" or "osx-x64" or "osx-arm64")
+		if (lastSegment is "win-x64" or "win-arm64" or "linux-x64" or "linux-arm64" or "osx-x64" or "osx-arm64")
 			throw new ArgumentException("请填写不包含平台和架构后缀的升级基础地址。", nameof(value));
 		return address.TrimEnd('/');
 	}

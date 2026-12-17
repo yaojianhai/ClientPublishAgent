@@ -1,8 +1,11 @@
 ﻿param(
 	[string]$SourceDirectory = $env:CLIENT_PUBLISH_SOURCE_DIRECTORY,
+	[ValidateSet('win-x64','win-arm64')][string]$RuntimeIdentifier = 'win-x64',
+	[string]$RootDirectory,
 	[ValidateSet("true", "false")]
 	[string]$PublishAot = "true",
 	[ValidateSet("", "true", "false")][string]$RefreshOpenClaw = "",
+	[string]$PreparedArtifactDirectory,
 	[ValidateSet("", "true", "false")][string]$RefreshNodeModules = ""
 )
 
@@ -13,8 +16,7 @@ $srcDirectory = if ([string]::IsNullOrWhiteSpace($SourceDirectory)) { Join-Path 
 $repoRoot = Split-Path -Parent $srcDirectory
 $configScript = Join-Path $PSScriptRoot "publish-config.ps1"
 . $configScript
-$runtimeIdentifier = "win-x64"
-$rootDirectory = Get-WindowsPublishRootDirectory
+if (-not $RootDirectory) { $RootDirectory = Get-WindowsPublishRootDirectory -RuntimeIdentifier $RuntimeIdentifier }
 $publishDirectory = Join-Path $rootDirectory "StagingRelease"
 $updaterDirectory = Join-Path $publishDirectory "update"
 $engineDirectory = Join-Path $publishDirectory "WarrenqAIEngine"
@@ -26,9 +28,15 @@ $updaterProject = Join-Path $srcDirectory "WarrenqF1.Updater\WarrenqF1.Updater.c
 $launcherProject = Join-Path $srcDirectory "OpenClaw\WarrenqF1.OpenClawLauncher\WarrenqAILauncher.csproj"
 $nodePlatformDirectory = "windows"
 $nodeSourceDirectory = Join-Path $repoRoot "Dependency\Node\$nodePlatformDirectory"
+$targetNodeDirectory = Join-Path $nodeSourceDirectory ($RuntimeIdentifier -replace '^win-', '')
+if (Test-Path -LiteralPath (Join-Path $targetNodeDirectory 'node.exe') -PathType Leaf) {
+	$nodeSourceDirectory = $targetNodeDirectory
+} elseif ($RuntimeIdentifier -eq 'win-arm64') {
+	Write-Warning "未找到 Windows ARM64 专用 Node，使用现有 node.exe 作为独立进程，目标系统需支持其架构。"
+}
 $scriptsDirectory = Split-Path -Parent $PSScriptRoot
 . (Join-Path $scriptsDirectory "publish-root-config.ps1")
-Sync-DesktopSource -SourceDirectory $srcDirectory
+if (-not $PreparedArtifactDirectory) { Sync-DesktopSource -SourceDirectory $srcDirectory }
 . (Join-Path $scriptsDirectory "publish-openclaw.ps1")
 . (Join-Path $scriptsDirectory "copy-office.ps1")
 
@@ -39,6 +47,7 @@ function Publish-Project {
 		--configuration Release `
 		--runtime $runtimeIdentifier `
 		--self-contained true `
+		--artifacts-path (Join-Path $rootDirectory "artifacts") `
 		--output $OutputDirectory `
 		-p:PublishAot=$publishAotEnabled `
 		-p:DebugSymbols=false `
@@ -55,10 +64,16 @@ function Copy-NodeRuntime {
 	$nodeSourceExecutable = Join-Path $nodeSourceDirectory "node.exe"
 	if (-not (Test-Path -LiteralPath $nodeSourceExecutable -PathType Leaf)) { throw "未找到 Node 可执行文件：$nodeSourceExecutable" }
 	New-Item -ItemType Directory -Path $nodeOutputDirectory -Force | Out-Null
-	Get-ChildItem -LiteralPath $nodeSourceDirectory -Force | Copy-Item -Destination $nodeOutputDirectory -Recurse -Force
+	Get-ChildItem -LiteralPath $nodeSourceDirectory -Force | Where-Object { $_.Name -notin 'arm64', 'x64' } |
+		Copy-Item -Destination $nodeOutputDirectory -Recurse -Force
 }
 
+Assert-DesktopBuildInputs -Projects @($desktopProject,$updaterProject,$launcherProject) -Node (Join-Path $nodeSourceDirectory 'node.exe') -Root $rootDirectory
 $artifactOptions = @{}
+if ($PreparedArtifactDirectory) {
+	Assert-OpenClawArchives $PreparedArtifactDirectory
+	$artifactOptions.PreparedArtifactDirectory = $PreparedArtifactDirectory
+}
 if ($RefreshOpenClaw -ne "") { $artifactOptions.RefreshOpenClaw = $RefreshOpenClaw -eq "true" }
 if ($RefreshNodeModules -ne "") { $artifactOptions.RefreshNodeModules = $RefreshNodeModules -eq "true" }
 if (Test-Path -LiteralPath $publishDirectory) {
@@ -67,11 +82,16 @@ if (Test-Path -LiteralPath $publishDirectory) {
 }
 New-Item -ItemType Directory -Path $publishDirectory -Force | Out-Null
 Copy-OfficeDependency -RepositoryDirectory $repoRoot -PublishDirectory $publishDirectory
-Publish-Project -ProjectPath $desktopProject -OutputDirectory $publishDirectory
+Write-Host '[阶段] 校验并安装共享依赖'
 Install-OpenClawRuntime -PublishDirectory $publishDirectory -AiServiceDirectory $aiServiceDirectory -RuntimeIdentifier $runtimeIdentifier @artifactOptions
 Copy-NodeRuntime
+Write-Host '[阶段] 编译主程序'
+Publish-Project -ProjectPath $desktopProject -OutputDirectory $publishDirectory
+Write-Host '[阶段] 编译升级程序'
 New-Item -ItemType Directory -Path $updaterDirectory -Force | Out-Null
 Publish-Project -ProjectPath $updaterProject -OutputDirectory $updaterDirectory
+Write-Host '[阶段] 编译启动器'
 New-Item -ItemType Directory -Path $launcherDirectory -Force | Out-Null
 Publish-Project -ProjectPath $launcherProject -OutputDirectory $launcherDirectory
+Assert-DesktopPublishedFiles $publishDirectory $RuntimeIdentifier
 Write-Host "Windows 暂存发布完成：$publishDirectory"

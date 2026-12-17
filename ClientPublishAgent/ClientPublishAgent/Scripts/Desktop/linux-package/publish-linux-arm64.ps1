@@ -3,8 +3,8 @@
 	[string]$RuntimeIdentifier = "linux-arm64",
 	[string]$RootDirectory,
 	[string]$SourceDirectory = $env:CLIENT_PUBLISH_SOURCE_DIRECTORY,
-	[bool]$DownloadOpenClaw = $true,
-	[bool]$DownloadNodeModules = $true,
+	[Nullable[bool]]$DownloadOpenClaw = $null,
+	[Nullable[bool]]$DownloadNodeModules = $null,
 	[ValidateSet("true", "false")]
 	[string]$PublishAot = "true"
 )

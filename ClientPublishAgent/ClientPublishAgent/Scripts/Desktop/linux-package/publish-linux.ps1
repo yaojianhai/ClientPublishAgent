@@ -3,9 +3,10 @@
 	[string]$RuntimeIdentifier,
 	[string]$RootDirectory,
 	[string]$SourceDirectory = $env:CLIENT_PUBLISH_SOURCE_DIRECTORY,
-	[bool]$DownloadOpenClaw = $true,
-	[bool]$DownloadNodeModules = $true,
+	[Nullable[bool]]$DownloadOpenClaw = $null,
+	[Nullable[bool]]$DownloadNodeModules = $null,
 	[ValidateSet("", "true", "false")][string]$RefreshOpenClaw = "",
+	[string]$PreparedArtifactDirectory,
 	[ValidateSet("", "true", "false")][string]$RefreshNodeModules = "",
 	[ValidateSet("true", "false")]
 	[string]$PublishAot = "true"
@@ -22,7 +23,7 @@ $defaultSourceDirectory = Join-Path (Split-Path -Parent $scriptsDirectory) "src"
 $srcDirectory = if ([string]::IsNullOrWhiteSpace($SourceDirectory)) { $defaultSourceDirectory } else { [System.IO.Path]::GetFullPath($SourceDirectory) }
 $repoRoot = Split-Path -Parent $srcDirectory
 $rootDirectory = Resolve-DesktopPublishRootDirectory -RuntimeIdentifier $RuntimeIdentifier -RepositoryRoot $repoRoot -RootDirectory $RootDirectory
-Sync-DesktopSource -SourceDirectory $srcDirectory
+if (-not $PreparedArtifactDirectory) { Sync-DesktopSource -SourceDirectory $srcDirectory }
 $env:DOTNET_ROOT = Join-Path $HOME "dotnet"
 $env:PATH = "$env:DOTNET_ROOT$([System.IO.Path]::PathSeparator)$env:PATH"
 $artifactsDirectory = Join-Path $rootDirectory "artifacts"
@@ -82,7 +83,12 @@ function Copy-NodeRuntime {
 	Set-LinuxExecutablePermission -Path (Join-Path $nodeOutputDirectory "node")
 }
 
+Assert-DesktopBuildInputs -Projects @($desktopProject,$updaterProject,$launcherProject) -Node (Join-Path $nodeSourceDirectory 'node') -Root $rootDirectory
 $artifactOptions = @{}
+if ($PreparedArtifactDirectory) {
+	Assert-OpenClawArchives $PreparedArtifactDirectory
+	$artifactOptions.PreparedArtifactDirectory = $PreparedArtifactDirectory
+}
 if ($RefreshOpenClaw -ne "") { $artifactOptions.RefreshOpenClaw = $RefreshOpenClaw -eq "true" }
 if ($RefreshNodeModules -ne "") { $artifactOptions.RefreshNodeModules = $RefreshNodeModules -eq "true" }
 if (Test-Path -LiteralPath $publishDirectory) {
@@ -93,12 +99,15 @@ if (Test-Path -LiteralPath $publishDirectory) {
 New-Item -ItemType Directory -Path $publishDirectory -Force | Out-Null
 Write-Host "开始复制 Office 依赖..."
 Copy-OfficeDependency -RepositoryDirectory $repoRoot -PublishDirectory $publishDirectory
-Write-Host "开始发布桌面主程序..."
-Publish-Project -ProjectPath $desktopProject -OutputDirectory $publishDirectory
+Write-Host '[阶段] 校验并安装共享依赖'
 Install-OpenClawRuntime -PublishDirectory $publishDirectory -AiServiceDirectory $aiServiceDirectory -RuntimeIdentifier $RuntimeIdentifier -DownloadOpenClaw $DownloadOpenClaw -DownloadNodeModules $DownloadNodeModules @artifactOptions
 Copy-NodeRuntime
+Write-Host '[阶段] 编译主程序'
+Publish-Project -ProjectPath $desktopProject -OutputDirectory $publishDirectory
+Write-Host '[阶段] 编译升级程序'
 New-Item -ItemType Directory -Path $updaterDirectory -Force | Out-Null
 Publish-Project -ProjectPath $updaterProject -OutputDirectory $updaterDirectory
+Write-Host '[阶段] 编译启动器'
 New-Item -ItemType Directory -Path $launcherDirectory -Force | Out-Null
 Publish-Project -ProjectPath $launcherProject -OutputDirectory $launcherDirectory
 foreach ($relativeExecutablePath in "WarrenqF1.Desktop", "update/WarrenqF1.Updater", "WarrenqAIEngine/Launcher/WarrenqAILauncher", "WarrenqAIEngine/7zz", "WarrenqAIEngine/node/node") {

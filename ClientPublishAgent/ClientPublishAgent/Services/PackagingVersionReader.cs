@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace ClientPublishAgent.Services;
@@ -19,22 +20,29 @@ public static class PackagingVersionReader
 		return versions ?? ("1.0.0", "1.0.1");
 	}
 
+	public static string? ReadBaseline(string root)
+	{
+		var manifest = Path.Combine(root, "OldRelease", "generalupdate.manifest.json");
+		if (!File.Exists(manifest)) return null;
+		using var document = JsonDocument.Parse(File.ReadAllText(manifest));
+		if (!document.RootElement.TryGetProperty("clientVersion", out var value) || value.ValueKind != JsonValueKind.String)
+			throw new InvalidDataException("升级基线中缺少版本号：" + manifest);
+		return value.GetString();
+	}
+
 	public static (string CurrentVersion, string NextVersion)? GetLatestPatchVersions(string outputRoot)
 	{
 		ArgumentException.ThrowIfNullOrWhiteSpace(outputRoot);
 		var patchDirectory = Path.Combine(outputRoot, "OutputPatchPackage");
-		if (!Directory.Exists(patchDirectory)) return null;
-
-		var latestPatch = Directory.EnumerateFiles(patchDirectory)
+		var latestPatch = (Directory.Exists(patchDirectory) ? Directory.EnumerateFiles(patchDirectory) : [])
 			.Select(path => new FileInfo(path))
 			.Select(file => (File: file, Match: PatchFileNamePattern.Match(file.Name)))
 			.Where(item => item.Match.Success)
 			.OrderByDescending(item => item.File.LastWriteTimeUtc)
 			.ThenByDescending(item => item.File.Name, StringComparer.OrdinalIgnoreCase)
 			.FirstOrDefault();
-		if (latestPatch.File is null) return null;
-
-		var currentVersion = latestPatch.Match.Groups["to"].Value;
+		var currentVersion = latestPatch.File is null ? ReadBaseline(outputRoot) : latestPatch.Match.Groups["to"].Value;
+		if (currentVersion is null) return null;
 		return (currentVersion, IncrementVersion(currentVersion));
 	}
 

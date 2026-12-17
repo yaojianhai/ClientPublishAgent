@@ -1,25 +1,23 @@
 ﻿param(
 	[string]$CurrentVersion,
+	[ValidateSet('win-x64','win-arm64')][string]$RuntimeIdentifier = 'win-x64',
 	[string]$NextVersion,
 	[string]$OssHost,
 	[string]$RootDirectory,
 	[string]$SourceDirectory = $env:CLIENT_PUBLISH_SOURCE_DIRECTORY,
-	[bool]$BackupStagingRelease = $true
+	[bool]$BackupStagingRelease = $true,
+	[ValidateSet("upgrade","upgrade-installer","installer")][string]$PackageType = "upgrade"
 )
 
 $ErrorActionPreference = "Stop"
 $configScript = Join-Path $PSScriptRoot "publish-config.ps1"
 . $configScript
 . (Join-Path (Split-Path -Parent $PSScriptRoot) "publish-root-config.ps1")
-$OssHost = Resolve-DesktopOssHost -RuntimeIdentifier "win-x64" -OssHost $OssHost
-$backupScript = Join-Path (Split-Path -Parent $PSScriptRoot) "backup-staging-release.ps1"
-. $backupScript
+$OssHost = Resolve-DesktopOssHost -RuntimeIdentifier $RuntimeIdentifier -OssHost $OssHost
 # 必须与 publish-win-x64.ps1 和安装包脚本使用同一发布根目录。
-$rootDirectory = if ([string]::IsNullOrWhiteSpace($RootDirectory)) { Get-WindowsPublishRootDirectory } else { [System.IO.Path]::GetFullPath($RootDirectory) }
+$rootDirectory = if ([string]::IsNullOrWhiteSpace($RootDirectory)) { Get-WindowsPublishRootDirectory -RuntimeIdentifier $RuntimeIdentifier } else { [System.IO.Path]::GetFullPath($RootDirectory) }
 $stagingDirectory = Join-Path $rootDirectory "StagingRelease"
-$oldDirectory = Join-Path $rootDirectory "OldRelease"
-$patchOutputDirectory = Join-Path $rootDirectory "OutputPatchPackage"
-$patchTool = Join-Path $PSScriptRoot "GeneralUpdate.Tools.Cmd.exe"
+. (Join-Path $PSScriptRoot "release-windows.ps1")
 
 function Read-SemanticVersion {
 	param(
@@ -53,37 +51,4 @@ $manifest = [ordered]@{
 }
 [System.IO.File]::WriteAllText((Join-Path $stagingDirectory "generalupdate.manifest.json"), ($manifest | ConvertTo-Json -Compress), [System.Text.UTF8Encoding]::new($false))
 
-function Save-OldRelease {
-	param(
-		[Parameter(Mandatory)][string]$SourceDirectory,
-		[Parameter(Mandatory)][string]$DestinationDirectory
-	)
-
-	$destinationParent = Split-Path -Parent $DestinationDirectory
-	if (Test-Path -LiteralPath $DestinationDirectory) {
-		if (-not (Test-Path -LiteralPath $DestinationDirectory -PathType Container)) { throw "旧版本路径不是目录：$DestinationDirectory" }
-		Remove-Item -LiteralPath $DestinationDirectory -Recurse -Force
-	}
-	New-Item -ItemType Directory -Path $destinationParent -Force | Out-Null
-	Copy-Item -LiteralPath $SourceDirectory -Destination $DestinationDirectory -Recurse -Force
-}
-
-if ($nextVersionValue -le $currentVersionValue) {
-	Write-Host "下一版本号不大于当前版本号，跳过升级包生成。"
-	Save-OldRelease -SourceDirectory $stagingDirectory -DestinationDirectory $oldDirectory
-	Write-Host "已将最新暂存发布保存为 OldRelease：$oldDirectory"
-	if ($BackupStagingRelease) { Backup-StagingRelease -StagingDirectory $stagingDirectory -Version $NextVersion }
-	return
-}
-
-$oldReleaseHasContent = Test-Path -LiteralPath $oldDirectory -PathType Container
-if ($oldReleaseHasContent) { $oldReleaseHasContent = @(Get-ChildItem -LiteralPath $oldDirectory -Force).Count -gt 0 }
-if ($oldReleaseHasContent) {
-	if (-not (Test-Path -LiteralPath $patchTool -PathType Leaf)) { throw "未找到 Windows 差分工具：$patchTool" }
-	Invoke-DesktopDeltaPackage -Tool $patchTool -OldDirectory $oldDirectory -StagingDirectory $stagingDirectory `
-		-OutputDirectory $patchOutputDirectory -OssHost $OssHost -CurrentVersion $CurrentVersion -NextVersion $NextVersion
-} else { Write-Host "OldRelease 不存在或为空，首次发布跳过差分包生成。" }
-
-Save-OldRelease -SourceDirectory $stagingDirectory -DestinationDirectory $oldDirectory
-Write-Host "Windows 升级包处理完成：$oldDirectory"
-if ($BackupStagingRelease) { Backup-StagingRelease -StagingDirectory $stagingDirectory -Version $NextVersion }
+Complete-WindowsRelease $rootDirectory $CurrentVersion $NextVersion $PackageType $BackupStagingRelease $OssHost

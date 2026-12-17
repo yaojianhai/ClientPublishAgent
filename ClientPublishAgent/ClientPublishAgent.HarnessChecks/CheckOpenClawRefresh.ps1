@@ -5,7 +5,8 @@ try {
 	$fixture = Join-Path $root 'fixture'
 	$package = Join-Path $fixture 'package'
 	$artifact = Join-Path $root 'output\OpenClaw'
-	$publish = Join-Path $root 'output\StagingRelease'
+	$runtime = if ($IsWindows) { 'win-x64' } elseif ($IsMacOS) { 'osx-x64' } else { 'linux-x64' }
+	$publish = Join-Path $root "output/$runtime/StagingRelease"
 	$service = Join-Path $publish 'WarrenqAIEngine\warrenqai'
 	New-Item -ItemType Directory -Force -Path (Join-Path $package 'dist'), $artifact, $publish | Out-Null
 	Set-Content -LiteralPath (Join-Path $package 'dist\index.js') -Value 'fixture'
@@ -14,7 +15,7 @@ try {
 	& tar -czf $fixtureArchive -C $fixture package
 	if ($LASTEXITCODE -ne 0) { throw 'Failed to create fixture archive.' }
 	$fakeSevenZip = Join-Path $root 'fake-7zip.ps1'
-	Set-Content -LiteralPath $fakeSevenZip -Value 'param($action, $outputPath) if ($action -eq "a") { Set-Content -LiteralPath $outputPath -Value "fixture" }; $global:LASTEXITCODE = 0'
+	Set-Content -LiteralPath $fakeSevenZip -Value 'param($action, $outputPath) if ($action -eq "a") { Add-Content (Join-Path $PSScriptRoot "compressions") "compress"; Set-Content -LiteralPath $outputPath -Value "fixture" }; $global:LASTEXITCODE = 0'
 	$fakeCurl = Join-Path $root 'fake-curl.ps1'
 	Set-Content -LiteralPath $fakeCurl -Value '[Console]::Error.WriteLine("curl: (22) The requested URL returned error: 403"); $global:LASTEXITCODE = 22'
 	try {
@@ -25,9 +26,7 @@ try {
 	}
 	function Get-OpenClaw7ZipExecutable { return $fakeSevenZip }
 	function Get-OpenClawApiToken { return 'fixture-token' }
-	function Read-Host { param($Prompt) $script:prompts++; return $script:answers.Dequeue() }
-	$script:prompts = 0
-	$script:answers = [System.Collections.Generic.Queue[string]]::new()
+	function Read-Host { param($Prompt) throw "Unexpected download prompt: $Prompt" }
 	function Download-OpenClawArtifact {
 		param($Url, $DestinationPath, $ApiToken, $CurlExecutable)
 		$script:downloads += [IO.Path]::GetFileName($DestinationPath)
@@ -43,7 +42,9 @@ try {
 	if (($cacheDecision -join ' ') -notmatch '使用已有压缩包' -or $cacheDecision[-1] -ne $false) { throw 'Cache reuse decision was not logged.' }
 	$refreshDecision = @(Should-Download-OpenClawArtifact -ArchivePath $open -Redownload $true 6>&1)
 	if (($refreshDecision -join ' ') -notmatch '下载参数指定重新下载' -or $refreshDecision[-1] -ne $true) { throw 'Refresh decision was not logged.' }
-	$runtime = if ($IsWindows) { 'win-x64' } elseif ($IsMacOS) { 'osx-x64' } else { 'linux-x64' }
+	foreach ($rid in 'win-x64', 'win-arm64', 'osx-x64', 'osx-arm64', 'linux-x64', 'linux-arm64') {
+		if ((Get-OpenClawArtifactDirectory (Join-Path $root "output/$rid/")) -ne $artifact) { throw "Unexpected shared cache for $rid" }
+	}
 	foreach ($case in @(
 		@{ Open = $false; Node = $false; Expected = @() },
 		@{ Open = $true; Node = $false; Expected = @('openclaw-release.tgz') },
@@ -72,16 +73,55 @@ try {
 	$script:downloads = @()
 	Install-OpenClawRuntime -PublishDirectory $publish -AiServiceDirectory $service -RuntimeIdentifier $runtime -RefreshOpenClaw $false -RefreshNodeModules $false
 	if (($script:downloads -join ',') -ne 'openclaw-release.tgz,node_modules.7z') { throw 'Both missing artifacts were not downloaded automatically.' }
-	if ($script:prompts -ne 0) { throw 'Agent download policy unexpectedly requested interactive input.' }
-	$script:prompts = 0
-	$script:answers = [System.Collections.Generic.Queue[string]]::new()
-	$script:answers.Enqueue('N'); $script:answers.Enqueue('Y')
+	$otherPublish = Join-Path $root "output/$($runtime.Replace('x64','arm64'))/StagingRelease"
+	$otherService = Join-Path $otherPublish 'WarrenqAIEngine/warrenqai'
+	$script:downloads = @()
+	Install-OpenClawRuntime -PublishDirectory $otherPublish -AiServiceDirectory $otherService -RuntimeIdentifier ($runtime.Replace('x64','arm64'))
+	if ($script:downloads.Count -ne 0 -or (Test-Path (Join-Path (Split-Path $otherPublish) 'OpenClaw'))) { throw 'Single arm64 run did not reuse x64 downloads.' }
+	Install-OpenClawRuntime -PublishDirectory $otherPublish -AiServiceDirectory $otherService -RuntimeIdentifier ($runtime.Replace('x64','arm64')) -PreparedArtifactDirectory $artifact
+	if ($script:downloads.Count -ne 0 -or
+		-not (Test-Path -LiteralPath (Join-Path $otherService 'dist.7z')) -or
+		-not (Test-Path -LiteralPath (Join-Path $otherService 'node_modules.7z')) -or
+		-not (Test-Path -LiteralPath (Join-Path $service 'dist.7z'))) { throw '共享缓存安装未隔离两个架构的发布目录。' }
 	$script:downloads = @()
 	Install-OpenClawRuntime -PublishDirectory $publish -AiServiceDirectory $service -RuntimeIdentifier $runtime
-	if ($script:prompts -ne 2 -or ($script:downloads -join ',') -ne 'node_modules.7z') { throw 'Manual interactive download choices changed.' }
+	if ($script:downloads.Count -ne 0) { throw 'Default invocation did not reuse cached archives.' }
+	[IO.File]::WriteAllBytes($node, [byte[]]@())
+	Install-OpenClawRuntime -PublishDirectory $publish -AiServiceDirectory $service -RuntimeIdentifier $runtime
+	if (($script:downloads -join ',') -ne 'node_modules.7z') { throw 'Default invocation did not replace only the empty archive.' }
 	$script:downloads = @()
 	Install-OpenClawRuntime -PublishDirectory $publish -AiServiceDirectory $service -RuntimeIdentifier $runtime -DownloadOpenClaw $false -DownloadNodeModules $false
-	if ($script:prompts -ne 2 -or $script:downloads.Count -ne 0) { throw 'Legacy explicit download behavior changed.' }
+	if ($script:downloads.Count -ne 0) { throw 'Legacy explicit download behavior changed.' }
+	if (@(Get-Content (Join-Path $root 'compressions')).Count -ne 1) { throw 'Unchanged archive was recompressed.' }
+	Set-Content -LiteralPath (Join-Path $artifact 'prepared/package/dist.7z') 'corrupt'
+	Install-OpenClawRuntime -PublishDirectory $publish -AiServiceDirectory $service -RuntimeIdentifier $runtime
+	if (@(Get-Content (Join-Path $root 'compressions')).Count -ne 2) { throw 'Corrupt cache was reused.' }
+	Set-Content (Join-Path $package 'dist/index.js') 'new source'
+	& tar -czf $open -C $fixture package
+	Install-OpenClawRuntime -PublishDirectory $publish -AiServiceDirectory $service -RuntimeIdentifier $runtime
+	if (@(Get-Content (Join-Path $root 'compressions')).Count -ne 3) { throw 'Changed source was not recompressed.' }
+
+	$shared = Join-Path $root 'migration test/OpenClaw'
+	$oldWin = Join-Path $root 'migration test/win-x64/OpenClaw'
+	$oldMac = Join-Path $root 'migration test/osx-arm64/OpenClaw'
+	$oldLinux = Join-Path $root 'migration test/linux-x64/OpenClaw'
+	New-Item -ItemType Directory -Path $shared, $oldWin, $oldMac, $oldLinux -Force | Out-Null
+	$tgz = 'openclaw-release.tgz'
+	$modules = 'node_modules.7z'
+	[IO.File]::WriteAllText((Join-Path $shared $modules), '')
+	[IO.File]::WriteAllText((Join-Path $oldWin $tgz), 'old')
+	[IO.File]::SetLastWriteTimeUtc((Join-Path $oldWin $tgz), [DateTime]::UtcNow.AddDays(-1))
+	[IO.File]::WriteAllText((Join-Path $oldMac $tgz), 'new')
+	[IO.File]::WriteAllText((Join-Path $oldLinux $tgz), '')
+	[IO.File]::WriteAllText((Join-Path $oldLinux $modules), 'linux')
+	Sync-OpenClawArchives $shared
+	if ($script:downloads.Count -ne 0 -or [IO.File]::ReadAllText((Join-Path $shared $tgz)) -ne 'new' -or
+		[IO.File]::ReadAllText((Join-Path $shared $modules)) -ne 'linux' -or
+		[IO.File]::ReadAllText((Join-Path $oldMac $tgz)) -ne 'new') { throw 'Migration did not reuse the newest nonempty archives independently.' }
+	[IO.File]::WriteAllText((Join-Path $oldMac $tgz), 'changed')
+	Sync-OpenClawArchives $shared $false $true
+	if (($script:downloads -join ',') -ne $modules -or [IO.File]::ReadAllText((Join-Path $shared $tgz)) -ne 'new' -or
+		[IO.File]::ReadAllText((Join-Path $oldLinux $modules)) -ne 'linux') { throw 'Refresh must only update the selected shared file.' }
 	Write-Host 'OpenClaw cache and download policy checks passed.'
 } finally {
 	if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }

@@ -11,9 +11,10 @@
 	[string]$PackageType = "upgrade-installer",
 	[ValidatePattern('^[A-Za-z][A-Za-z0-9.-]*$')]
 	[string]$BundleIdentifier = "com.gildata.warrenqf1",
-	[bool]$DownloadOpenClaw = $true,
-	[bool]$DownloadNodeModules = $true,
+	[Nullable[bool]]$DownloadOpenClaw = $null,
+	[Nullable[bool]]$DownloadNodeModules = $null,
 	[ValidateSet("", "true", "false")][string]$RefreshOpenClaw = "",
+	[string]$PreparedArtifactDirectory,
 	[ValidateSet("", "true", "false")][string]$RefreshNodeModules = "",
 	[ValidateSet("true", "false")]
 	[string]$PublishAot = "true"
@@ -31,6 +32,7 @@ $upgradeScript = Join-Path $PSScriptRoot "linux-upgrade&package.ps1"
 $publishParameters = @{ DownloadOpenClaw = $DownloadOpenClaw; DownloadNodeModules = $DownloadNodeModules; PublishAot = $publishAotEnabled }
 if ($RefreshOpenClaw -ne "") { $publishParameters.RefreshOpenClaw = $RefreshOpenClaw }
 if ($RefreshNodeModules -ne "") { $publishParameters.RefreshNodeModules = $RefreshNodeModules }
+if ($PreparedArtifactDirectory) { $publishParameters.PreparedArtifactDirectory = $PreparedArtifactDirectory }
 $upgradeParameters = @{ CurrentVersion = $CurrentVersion; NextVersion = $NextVersion }
 $scriptsDirectory = Split-Path -Parent $PSScriptRoot
 $repoRoot = if ([string]::IsNullOrWhiteSpace($SourceDirectory)) { Split-Path -Parent $scriptsDirectory } else { Split-Path -Parent ([System.IO.Path]::GetFullPath($SourceDirectory)) }
@@ -46,7 +48,9 @@ if (-not [string]::IsNullOrWhiteSpace($RuntimeIdentifier)) {
 	$upgradeParameters.RuntimeIdentifier = $RuntimeIdentifier
 }
 if (-not [string]::IsNullOrWhiteSpace($OssHost)) { $upgradeParameters.OssHost = $OssHost }
+if (Test-Path -LiteralPath (Join-Path $resolvedRootDirectory "back_$NextVersion")) { throw "备份 back_$NextVersion 已存在，请检查版本号。" }
 & $publishScript @publishParameters
+Write-Host '[阶段] 生成 Linux 分发文件'
 if ($PackageType -eq "upgrade-installer") {
 	& $upgradeScript @upgradeParameters
 } elseif ($PackageType -eq "upgrade") {

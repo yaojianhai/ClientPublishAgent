@@ -23,6 +23,16 @@ public static class TaskCatalog
 {
     public static NativeHost Host => OperatingSystem.IsWindows() ? NativeHost.Windows :
         OperatingSystem.IsMacOS() ? NativeHost.MacOS : NativeHost.Linux;
+
+    public static string GetDesktopArtifactDirectory(string outputRoot)
+    {
+        // Windows 旧配置也允许直接指定公共根目录，此时不能再向上越过项目目录。
+        var root = new DirectoryInfo(outputRoot);
+        if (Regex.IsMatch(root.Name, @"^(win|osx|linux)-(x64|arm64)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            root = root.Parent ?? root;
+        return Path.Combine(root.FullName, "OpenClaw");
+    }
+
     public static string GetDesktopOutputRoot(string taskId, string scriptsRoot, string runtimeIdentifier)
     {
         var propertyName = taskId switch
@@ -46,6 +56,13 @@ public static class TaskCatalog
             if (!Path.IsPathFullyQualified(configuredBase) && !isPosixAbsolute)
                 throw new InvalidDataException(propertyName + " must be an absolute path.");
             var configuredBaseWithoutSeparator = configuredBase.TrimEnd('/', '\\');
+            if (taskId == "windows-package" && runtimeIdentifier == "win-arm64")
+            {
+                // 旧配置通常已指向 win-x64，保留原有 x64 基线和输出目录。
+                if (Path.GetFileName(configuredBaseWithoutSeparator).Equals("win-x64", StringComparison.OrdinalIgnoreCase))
+                    return Path.Combine(Path.GetDirectoryName(configuredBaseWithoutSeparator)!, runtimeIdentifier);
+                return Path.Combine(configuredBase, runtimeIdentifier);
+            }
             root = taskId == "windows-package" || configuredBaseWithoutSeparator.EndsWith(runtimeIdentifier, StringComparison.Ordinal)
                 ? configuredBase
                 : isPosixAbsolute
@@ -56,7 +73,7 @@ public static class TaskCatalog
     }
     public static IReadOnlyList<ITaskPlugin> Plugins { get; } =
     [
-        new ScriptPlugin("windows-package", "Windows x64 · NSIS", "win-package", "publish-upgrade-package-win-x64.ps1", ["win-x64"], [NativeHost.Windows]),
+        new ScriptPlugin("windows-package", "Windows x64/arm64 · NSIS", "win-package", "publish-upgrade-package-win-x64.ps1", ["win-x64", "win-arm64"], [NativeHost.Windows]),
         new ScriptPlugin("linux-package", "Linux x64/arm64 · 原生 dpkg", "linux-package", "linux-publish&upgrade&package.ps1", ["linux-x64", "linux-arm64"], [NativeHost.Linux]),
         new ScriptPlugin("macos-package", "macOS x64/arm64 · native hdiutil", "mac-package", "mac-publish&upgrade&package.ps1", ["osx-x64", "osx-arm64"], [NativeHost.MacOS]),
         new MarketServerPlugin()
@@ -127,14 +144,8 @@ public static class TaskCatalog
                 args.AddRange(["-NotaryKeychainProfile", request.NotaryKeychainProfile.Trim()]);
             var ossHost = GetDesktopOssHost(request.ScriptsRoot, request.RuntimeIdentifier, request.OssHost);
             args.AddRange(["-OssHost", ossHost]);
-            var root = id is "windows-package" or "linux-package" or "macos-package"
-                ? GetDesktopOutputRoot(id, request.ScriptsRoot, request.RuntimeIdentifier)
-                : Path.Combine(Directory.GetParent(Path.GetFullPath(request.ScriptsRoot))?.Parent?.FullName ?? request.ScriptsRoot,
-                    "publish", request.RuntimeIdentifier);
-            if (id is "windows-package" or "linux-package" or "macos-package")
-            {
-                if (id != "windows-package") args.AddRange(["-RootDirectory", root]);
-            }
+            var root = GetDesktopOutputRoot(id, request.ScriptsRoot, request.RuntimeIdentifier);
+            args.AddRange(["-RootDirectory", root]);
             return new PluginCommand(shell, args, directory, root, path, sourceDirectory);
         }
     }

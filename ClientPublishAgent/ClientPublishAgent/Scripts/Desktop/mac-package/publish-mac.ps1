@@ -6,6 +6,7 @@
 	[ValidateSet("true", "false")]
 	[string]$PublishAot = "true",
 	[ValidateSet("", "true", "false")][string]$RefreshOpenClaw = "",
+	[string]$PreparedArtifactDirectory,
 	[ValidateSet("", "true", "false")][string]$RefreshNodeModules = ""
 )
 
@@ -23,7 +24,7 @@ if ([string]::IsNullOrWhiteSpace($RuntimeIdentifier)) {
 $scriptsDirectory = Split-Path -Parent $PSScriptRoot
 $srcDirectory = if ([string]::IsNullOrWhiteSpace($SourceDirectory)) { Join-Path (Split-Path -Parent $scriptsDirectory) "src" } else { [System.IO.Path]::GetFullPath($SourceDirectory) }
 $repoRoot = Split-Path -Parent $srcDirectory
-Sync-DesktopSource -SourceDirectory $srcDirectory
+if (-not $PreparedArtifactDirectory) { Sync-DesktopSource -SourceDirectory $srcDirectory }
 $rootDirectory = if ([string]::IsNullOrWhiteSpace($RootDirectory)) { Resolve-DesktopPublishRootDirectory -RuntimeIdentifier $RuntimeIdentifier -RepositoryRoot $repoRoot } else { $RootDirectory }
 $publishDirectory = Join-Path $rootDirectory "StagingRelease"
 $updaterDirectory = Join-Path $publishDirectory "update"
@@ -50,6 +51,7 @@ function Publish-Project {
 		--configuration Release `
 		--runtime $RuntimeIdentifier `
 		--self-contained true `
+		--artifacts-path (Join-Path $rootDirectory "artifacts") `
 		--output $OutputDirectory `
 		-p:PublishAot=$publishAotEnabled `
 		-p:DebugSymbols=false `
@@ -73,7 +75,12 @@ function Copy-NodeRuntime {
 	if ($LASTEXITCODE -ne 0) { throw "无法设置 Node 可执行权限：$nodeOutputDirectory" }
 }
 
+Assert-DesktopBuildInputs -Projects @($desktopProject,$updaterProject,$launcherProject) -Node (Join-Path $nodeSourceDirectory 'node') -Root $rootDirectory
 $artifactOptions = @{}
+if ($PreparedArtifactDirectory) {
+	Assert-OpenClawArchives $PreparedArtifactDirectory
+	$artifactOptions.PreparedArtifactDirectory = $PreparedArtifactDirectory
+}
 if ($RefreshOpenClaw -ne "") { $artifactOptions.RefreshOpenClaw = $RefreshOpenClaw -eq "true" }
 if ($RefreshNodeModules -ne "") { $artifactOptions.RefreshNodeModules = $RefreshNodeModules -eq "true" }
 if (Test-Path -LiteralPath $publishDirectory) {
@@ -82,11 +89,16 @@ if (Test-Path -LiteralPath $publishDirectory) {
 }
 New-Item -ItemType Directory -Path $publishDirectory -Force | Out-Null
 Copy-OfficeDependency -RepositoryDirectory $repoRoot -PublishDirectory $publishDirectory
-Publish-Project -ProjectPath $desktopProject -OutputDirectory $publishDirectory
+Write-Host '[阶段] 校验并安装共享依赖'
 Install-OpenClawRuntime -PublishDirectory $publishDirectory -AiServiceDirectory $aiServiceDirectory -RuntimeIdentifier $RuntimeIdentifier @artifactOptions
 Copy-NodeRuntime
+Write-Host '[阶段] 编译主程序'
+Publish-Project -ProjectPath $desktopProject -OutputDirectory $publishDirectory
+Write-Host '[阶段] 编译升级程序'
 New-Item -ItemType Directory -Path $updaterDirectory -Force | Out-Null
 Publish-Project -ProjectPath $updaterProject -OutputDirectory $updaterDirectory
+Write-Host '[阶段] 编译启动器'
 New-Item -ItemType Directory -Path $launcherDirectory -Force | Out-Null
 Publish-Project -ProjectPath $launcherProject -OutputDirectory $launcherDirectory
+Assert-DesktopPublishedFiles $publishDirectory $RuntimeIdentifier
 Write-Host "macOS 暂存发布完成：$publishDirectory"

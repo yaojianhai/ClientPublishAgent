@@ -97,7 +97,7 @@ public sealed class PowerShellTaskRunner
 
 	public async Task<int> RunProcessAsync(string executable, IEnumerable<string> arguments, string directory,
 		IProgress<string> output, CancellationToken cancellationToken, bool interactive = false,
-		IReadOnlyDictionary<string, string?>? environment = null, IProgress<string>? errorOutput = null)
+		IReadOnlyDictionary<string, string?>? environment = null, IProgress<string>? errorOutput = null, string? logPrefix = null)
 	{
 		var processArguments = arguments.ToArray();
 		string? inputMarker = null;
@@ -108,7 +108,50 @@ public sealed class PowerShellTaskRunner
 			processArguments = PrepareInteractivePowerShellArguments(processArguments, inputMarker);
 		}
 		await ExecutionGate.WaitAsync(cancellationToken);
-		try { return await RunCoreAsync(executable, processArguments, directory, output, cancellationToken, interactive, environment, errorOutput, inputMarker); }
+		try { return await RunCoreAsync(executable, processArguments, directory, output, cancellationToken, interactive, environment, errorOutput, inputMarker, logPrefix); }
+		finally { ExecutionGate.Release(); }
+	}
+
+	// 批次持有一次执行锁，避免其他任务在两个架构使用同一份源码时再次拉取。
+	public async Task<(int X64, int Arm64)> RunDesktopBatchAsync(PluginCommand x64, PluginCommand arm64,
+		bool refreshOpenClaw, bool refreshNodeModules, IProgress<string> output, CancellationToken token,
+		Action? onPrepared = null, Action<string, int>? onCompleted = null)
+	{
+		if (string.IsNullOrWhiteSpace(x64.SourceDirectory) || x64.SourceDirectory != arm64.SourceDirectory ||
+			x64.Directory != arm64.Directory || x64.Executable != arm64.Executable)
+			throw new ArgumentException("两个架构必须使用相同的源码和打包脚本目录。");
+		if (Path.TrimEndingDirectorySeparator(Path.GetFullPath(x64.OutputRoot)).Equals(
+			Path.TrimEndingDirectorySeparator(Path.GetFullPath(arm64.OutputRoot)), StringComparison.OrdinalIgnoreCase))
+			throw new ArgumentException("两个架构不能使用相同的输出目录。");
+		var scripts = Directory.GetParent(x64.Directory)!.FullName;
+		var cache = TaskCatalog.GetDesktopArtifactDirectory(x64.OutputRoot);
+		var env = new Dictionary<string, string?> { ["CLIENT_PUBLISH_SOURCE_DIRECTORY"] = x64.SourceDirectory };
+		var prepare = new List<string> { "-NoProfile", "-NonInteractive" };
+		if (OperatingSystem.IsWindows()) prepare.AddRange(["-ExecutionPolicy", "Bypass"]);
+		prepare.AddRange(["-File", Path.Combine(scripts, "prepare-desktop-batch.ps1"),
+			"-SourceDirectory", x64.SourceDirectory, "-ArtifactDirectory", cache,
+			"-RefreshOpenClaw", refreshOpenClaw ? "true" : "false",
+			"-RefreshNodeModules", refreshNodeModules ? "true" : "false"]);
+
+		async Task<int> PublishAsync(PluginCommand command, string arch)
+		{
+			string[] args = ["-NonInteractive", .. command.Arguments, "-PreparedArtifactDirectory", cache];
+			var code = await RunCoreAsync(command.Executable, args, command.Directory, output, token, false, env, null, null, arch);
+			output.Report($"[{arch}] 打包结束，退出代码 {code}{Environment.NewLine}");
+			onCompleted?.Invoke(arch, code);
+			return code;
+		}
+
+		await ExecutionGate.WaitAsync(token);
+		try
+		{
+			var code = await RunCoreAsync(x64.Executable, prepare, scripts, output, token, false, env, null, null, "共享");
+			token.ThrowIfCancellationRequested();
+			if (code != 0) throw new InvalidOperationException($"共享准备失败（退出代码 {code}），两个架构均未开始打包。");
+			onPrepared?.Invoke();
+			var results = await Task.WhenAll(PublishAsync(x64, "x64"), PublishAsync(arm64, "arm64"));
+			return (results[0], results[1]);
+		}
 		finally { ExecutionGate.Release(); }
 	}
 
@@ -148,7 +191,8 @@ public sealed class PowerShellTaskRunner
 
 	private async Task<int> RunCoreAsync(string executable, IEnumerable<string> arguments, string directory,
 		IProgress<string> output, CancellationToken cancellationToken, bool interactive,
-		IReadOnlyDictionary<string, string?>? environment, IProgress<string>? errorOutput, string? inputMarker)
+		IReadOnlyDictionary<string, string?>? environment, IProgress<string>? errorOutput, string? inputMarker,
+		string? logPrefix = null)
 	{
 		cancellationToken.ThrowIfCancellationRequested();
 		var startInfo = new ProcessStartInfo
@@ -163,6 +207,11 @@ public sealed class PowerShellTaskRunner
 		};
 		if (environment is not null)
 			foreach (var entry in environment) startInfo.Environment[entry.Key] = entry.Value;
+		if (Path.GetFileNameWithoutExtension(executable).Equals("pwsh", StringComparison.OrdinalIgnoreCase))
+		{
+			startInfo.StandardOutputEncoding = Encoding.UTF8;
+			startInfo.StandardErrorEncoding = Encoding.UTF8;
+		}
 		if (interactive && (Path.GetFileNameWithoutExtension(executable).Equals("powershell", StringComparison.OrdinalIgnoreCase) ||
 			Path.GetFileNameWithoutExtension(executable).Equals("pwsh", StringComparison.OrdinalIgnoreCase)))
 		{
@@ -186,13 +235,13 @@ public sealed class PowerShellTaskRunner
 				InputAvailabilityChanged?.Invoke(true);
 			}
 			else process.StandardInput.Close();
-			var stdout = inputMarker is null ? ReadOutputAsync(process.StandardOutput, output) :
+			var stdout = inputMarker is null ? ReadOutputAsync(process.StandardOutput, output, logPrefix) :
 				ReadInteractiveOutputAsync(process.StandardOutput, output, inputMarker);
 			var isPowerShell = Path.GetFileNameWithoutExtension(executable).Equals("powershell", StringComparison.OrdinalIgnoreCase) ||
 				Path.GetFileNameWithoutExtension(executable).Equals("pwsh", StringComparison.OrdinalIgnoreCase);
 			var stderr = interactive && isPowerShell
 				? ReadPowerShellErrorAsync(process.StandardError, errorOutput ?? output)
-				: ReadOutputAsync(process.StandardError, errorOutput ?? output);
+				: ReadOutputAsync(process.StandardError, errorOutput ?? output, logPrefix);
 			try
 			{
 				await process.WaitForExitAsync(cancellationToken);
@@ -239,8 +288,14 @@ public sealed class PowerShellTaskRunner
 		}
 	}
 
-	private static async Task ReadOutputAsync(StreamReader reader, IProgress<string> output)
+	private static async Task ReadOutputAsync(StreamReader reader, IProgress<string> output, string? logPrefix = null)
 	{
+		if (logPrefix is not null)
+		{
+			while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line)
+				output.Report($"[{logPrefix}] {line}{Environment.NewLine}");
+			return;
+		}
 		var buffer = new char[1024];
 		int count;
 		while ((count = await reader.ReadAsync(buffer.AsMemory()).ConfigureAwait(false)) > 0)

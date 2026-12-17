@@ -28,6 +28,11 @@ try
     Environment.SetEnvironmentVariable(keyName, "local-test-key");
     await using var model = new FakeModel();
     var output = new ConcurrentQueue<string>();
+    if (args.Contains("--manual-batch", StringComparer.Ordinal))
+    {
+        await CheckManualBatchAsync(root, ct);
+        return;
+    }
     if (args.Contains("--agent-execution-flow", StringComparer.Ordinal))
     {
         await CheckAgentExecutionFlowAsync(model, root, keyName, ct);
@@ -293,10 +298,17 @@ finally
 
         Check(TaskCatalog.GetDesktopOutputRoot("windows-package", scriptsRoot, "win-x64") == windowsRoot,
             "Windows output root uses configured directory");
+        Check(TaskCatalog.GetDesktopOutputRoot("windows-package", scriptsRoot, "win-arm64") == Path.Combine(root, "windows-output", "win-arm64"),
+            "Windows arm64 uses its own directory beside win-x64");
         Check(TaskCatalog.GetDesktopOutputRoot("linux-package", scriptsRoot, "linux-arm64") == Path.Combine(linuxRoot, "linux-arm64"),
             "Linux output root includes selected runtime");
         Check(TaskCatalog.GetDesktopOutputRoot("macos-package", scriptsRoot, "osx-x64") == Path.Combine(macOSRoot, "osx-x64"),
             "macOS output root includes selected runtime");
+        foreach (var rid in new[] { "win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64" })
+            Check(TaskCatalog.GetDesktopArtifactDirectory(Path.Combine(root, rid) + Path.DirectorySeparatorChar) ==
+                Path.Combine(root, "OpenClaw"), rid + " uses the common cache");
+        Check(TaskCatalog.GetDesktopArtifactDirectory(root) == Path.Combine(root, "OpenClaw"),
+            "a custom output base keeps the cache inside the project");
         File.WriteAllText(Path.Combine(scriptsRoot, "win-package", "publish-config.json"),
             JsonSerializer.Serialize(new { LinuxRootDirectory = "/data/publish" }));
         Check(TaskCatalog.GetDesktopOutputRoot("linux-package", scriptsRoot, "linux-x64") == "/data/publish/linux-x64",
@@ -367,6 +379,14 @@ finally
                             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
                             var manual = (MainView)manualTab.Content!;
                             var manualModel = (MainViewModel)manual.DataContext!;
+                            manualModel.SelectedArchitecture = "x64";
+                            var openClaw = manual.FindControl<CheckBox>("RefreshOpenClawInput")!;
+                            var nodeModules = manual.FindControl<CheckBox>("RefreshNodeModulesInput")!;
+                            Check(openClaw.IsEffectivelyVisible && nodeModules.IsEffectivelyVisible &&
+                                openClaw.IsChecked == false && nodeModules.IsChecked == false,
+                                "x64 shows both dependency choices and defaults to cache reuse");
+                            openClaw.SetCurrentValue(CheckBox.IsCheckedProperty, true);
+                            Check(manualModel.RefreshOpenClaw && !manualModel.RefreshNodeModules, "OpenClaw can be refreshed independently");
                             var currentVersion = manual.FindControl<TextBox>("CurrentVersionInput")!;
                             var nextVersion = manual.FindControl<TextBox>("NextVersionInput")!;
                             Check(!currentVersion.IsReadOnly && !nextVersion.IsReadOnly, "both manual version inputs are editable");
@@ -374,6 +394,29 @@ finally
                             nextVersion.SetCurrentValue(TextBox.TextProperty, "2.3.7");
                             Check(manualModel.CurrentVersion == "2.3.4" && manualModel.NextVersion == "2.3.7",
                                 "manual version edits reach the packaging view model");
+                            var arm = manual.GetVisualDescendants().OfType<CheckBox>().Single(box => Equals(box.Content, "arm64"));
+                            arm.SetCurrentValue(CheckBox.IsCheckedProperty, true);
+                            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                            window.UpdateLayout();
+                            Check(manualModel.IsBatch && manualModel.X64.CurrentVersion == "2.3.4" &&
+                                manual.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "并行打包 x64 和 arm64") && b.IsEffectivelyVisible),
+                                "dual selection keeps edits and shows parallel packaging");
+                            manualModel.Arm64.CurrentVersion = "1.0.1";
+                            Check(manualModel.X64.CurrentVersion == "2.3.4", "arm64 edits preserve x64 versions");
+                            Check(openClaw.IsEffectivelyVisible && nodeModules.IsEffectivelyVisible && openClaw.IsChecked == true,
+                                "dual selection preserves dependency choices");
+                            Check(manual.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "打开缓存目录") && b.IsEffectivelyVisible) &&
+                                manual.GetVisualDescendants().OfType<Button>().Count(b => Equals(b.Content, "打开目录") && b.IsEffectivelyVisible) == 2,
+                                "shared cache and two output paths are accessible");
+                            manualModel.Arm64.Failed = true;
+                            manualModel.SelectFailed();
+                            Check(!manualModel.X64.Selected && manualModel.Arm64.Selected, "retry only selects failed architectures");
+                            manualModel.SelectedArchitecture = "arm64";
+                            openClaw.SetCurrentValue(CheckBox.IsCheckedProperty, false);
+                            nodeModules.SetCurrentValue(CheckBox.IsCheckedProperty, true);
+                            Check(openClaw.IsEffectivelyVisible && nodeModules.IsEffectivelyVisible &&
+                                !manualModel.RefreshOpenClaw && manualModel.RefreshNodeModules,
+                                "arm64 shows both choices and can refresh node_modules independently");
                             completion.TrySetResult();
                             return;
                         }
@@ -488,6 +531,144 @@ finally
         finally { await viewModel.CloseAsync(); }
     }
 
+    static async Task CheckManualBatchAsync(string root, CancellationToken token)
+    {
+        using (var buffered = new PackagingRunLog(root, "checks"))
+        {
+            buffered.Report("[共享] [阶段] 拉取源码");
+            Check(buffered.Stage("arm64") == "拉取源码", "shared phase for both architectures");
+            for (int i = 0; i < 2000; i++) buffered.Report("[x64] output " + i);
+            buffered.Report("[arm64] [阶段] 编译主程序");
+            buffered.Report("[x64] error token=secret-for-test");
+            var preview = buffered.Snapshot("全部日志")!;
+            Check(preview.Split('\n').Length == 1000 && buffered.Snapshot("全部日志") is null, "UI log is bounded and idle ticks do not redraw");
+            Check(buffered.Stage("arm64") == "编译主程序" && !buffered.Snapshot("arm64", true)!.Contains("output "), "independent progress and filtering");
+            Check(buffered.Snapshot("仅错误", true)!.Contains("error") && !preview.Contains("secret-for-test"), "filter and redact errors");
+            buffered.Dispose();
+            Check(File.ReadLines(buffered.FilePath).Count() == 2003 && !File.ReadAllText(buffered.FilePath).Contains("secret-for-test"),
+                "complete local log is retained without credentials");
+        }
+        var scripts = Path.Combine(root, "batch scripts");
+        var win = Path.Combine(scripts, "win-package");
+        var source = Path.Combine(root, "source dir");
+        var output = Path.Combine(root, "publish", "win-x64");
+        Directory.CreateDirectory(win);
+        Directory.CreateDirectory(source);
+        var originals = Path.Combine(AppContext.BaseDirectory, "Scripts", "Desktop");
+        foreach (var file in new[] { "publish-openclaw.ps1", "prepare-desktop-batch.ps1", "win-package/publish-upgrade-package-win-x64.ps1" })
+            File.Copy(Path.Combine(originals, file), Path.Combine(scripts, file));
+        await File.WriteAllTextAsync(Path.Combine(win, "publish-config.json"), JsonSerializer.Serialize(new { RootDirectory = output }), token);
+        await File.WriteAllTextAsync(Path.Combine(win, "publish-config.ps1"), "", token);
+        await File.WriteAllTextAsync(Path.Combine(win, "release-windows.ps1"), "function Assert-WindowsRelease {}", token);
+        await File.WriteAllTextAsync(Path.Combine(scripts, "backup-staging-release.ps1"), "function Backup-StagingRelease {}", token);
+        await File.WriteAllTextAsync(Path.Combine(scripts, "publish-root-config.ps1"), """
+            function Sync-DesktopSource($SourceDirectory) {
+                Add-Content (Join-Path $SourceDirectory 'runs') 'pull'
+                if (Test-Path (Join-Path $SourceDirectory 'fail')) { throw 'pull failed' }
+            }
+            """, token);
+        await File.AppendAllTextAsync(Path.Combine(scripts, "publish-openclaw.ps1"), """
+
+            function Get-OpenClawApiToken { 'fixture' }
+            function Get-OpenClawExecutable { 'fixture' }
+            function Download-OpenClawArtifact($Url,$DestinationPath,$ApiToken,$CurlExecutable) {
+                Add-Content (Join-Path $env:CLIENT_PUBLISH_SOURCE_DIRECTORY 'runs') ([IO.Path]::GetFileName($DestinationPath))
+                Set-Content $DestinationPath 'fresh'
+            }
+            """, token);
+        await File.WriteAllTextAsync(Path.Combine(win, "publish-win-x64.ps1"), """
+            param($SourceDirectory,$RuntimeIdentifier,$PreparedArtifactDirectory,$RootDirectory,$PublishAot)
+            $other = if ($RuntimeIdentifier -eq 'win-x64') {'win-arm64'} else {'win-x64'}
+            if ((Split-Path $RootDirectory -Leaf) -ne $RuntimeIdentifier) { throw 'wrong root' }
+            foreach ($name in 'openclaw-release.tgz','node_modules.7z') {
+                if (!(Test-Path (Join-Path $PreparedArtifactDirectory $name))) { throw 'missing dependency' }
+            }
+            Set-Content (Join-Path $SourceDirectory $RuntimeIdentifier) $PreparedArtifactDirectory
+            $deadline = [DateTime]::UtcNow.AddSeconds(10)
+            while (!(Test-Path (Join-Path $SourceDirectory $other))) {
+                if ([DateTime]::UtcNow -gt $deadline) {throw 'not parallel'}
+                Start-Sleep -Milliseconds 40
+            }
+            if ($RuntimeIdentifier -eq 'win-arm64' -and (Test-Path (Join-Path $SourceDirectory 'cancel'))) {Start-Sleep -Seconds 30}
+            if ($RuntimeIdentifier -eq 'win-arm64' -and (Test-Path (Join-Path $SourceDirectory 'arm-fail'))) {throw 'arm fixture failure'}
+            """, token);
+        await File.WriteAllTextAsync(Path.Combine(win, "upgrade-win-x64.ps1"), """
+            param($RuntimeIdentifier,$RootDirectory,$CurrentVersion,$NextVersion,$OssHost,$BackupStagingRelease)
+            if (!$OssHost.EndsWith('/' + $RuntimeIdentifier)) { throw 'wrong update URL' }
+            Set-Content (Join-Path $env:CLIENT_PUBLISH_SOURCE_DIRECTORY "$RuntimeIdentifier-version") "$CurrentVersion/$NextVersion"
+            """, token);
+        var shell = PowerShellTaskRunner.ResolvePowerShell();
+        PluginCommand Make(string rid, string current)
+        {
+            var request = new PluginRequest("windows-package", scripts, rid, current, "1.0.3", "", source, "upgrade");
+            if (OperatingSystem.IsWindows()) return TaskCatalog.Get(request.Task).Prepare(request);
+            var path = Path.Combine(win, "publish-upgrade-package-win-x64.ps1");
+            var target = TaskCatalog.GetDesktopOutputRoot(request.Task, scripts, rid);
+            return new PluginCommand(shell, ["-NoProfile", "-File", path, "-RuntimeIdentifier", rid, "-RootDirectory", target,
+                "-SourceDirectory", source, "-CurrentVersion", current, "-NextVersion", request.NextVersion, "-PackageType", "upgrade",
+                "-OssHost", "https://example.test/" + rid], win, target, path, source);
+        }
+        var x64 = Make("win-x64", "1.0.1");
+        var arm64 = Make("win-arm64", "1.0.2");
+        var firstPlan = DesktopReleasePlan.Create(x64, "win-x64", "1.0.1", "1.0.3", "upgrade", false);
+        try { firstPlan.Verify(new CollectingProgress()); throw new Exception("missing baseline was accepted"); }
+        catch (InvalidDataException) { }
+        var history = Directory.CreateDirectory(Path.Combine(output, "OutputPatchPackage"));
+        File.WriteAllText(Path.Combine(history.FullName, "oss_config.json"), "[]");
+        try { DesktopReleasePlan.Create(x64, "win-x64", "1.0.1", "1.0.3", "upgrade", false); throw new Exception("lost baseline was treated as first publish"); }
+        catch (InvalidOperationException) { }
+        var baseline = Directory.CreateDirectory(Path.Combine(output, "OldRelease"));
+        File.WriteAllText(Path.Combine(baseline.FullName, "generalupdate.manifest.json"), """{"clientVersion":"1.0.3"}""");
+        Check(firstPlan.Verify(new CollectingProgress()).Contains("未生成差分包") &&
+            PackagingVersionReader.GetLatestPatchVersions(output) == ("1.0.3", "1.0.4"), "first run reports baseline only and advances versions");
+        try { DesktopReleasePlan.Create(x64, "win-x64", "1.0.1", "1.0.4", "upgrade", false); throw new Exception("wrong baseline was accepted"); }
+        catch (InvalidOperationException) { }
+        var missingPatch = DesktopReleasePlan.Create(x64, "win-x64", "1.0.3", "1.0.4", "upgrade", false);
+        try { missingPatch.Verify(new CollectingProgress()); throw new Exception("missing patch was accepted"); }
+        catch (InvalidDataException) { }
+        var runner = new PowerShellTaskRunner();
+        var log = new CollectingProgress();
+        var runs = Path.Combine(source, "runs");
+        var result = await runner.RunDesktopBatchAsync(x64, arm64, false, false, log, token);
+        Check(result == (0, 0) && File.ReadAllLines(runs).SequenceEqual(["pull", "openclaw-release.tgz", "node_modules.7z"]),
+            "one pull and two shared downloads, concurrent architecture workers: " + log.Text);
+        string Read(string file) => File.ReadAllText(Path.Combine(source, file)).Trim();
+        Check(Read("win-x64") == Path.Combine(root, "publish", "OpenClaw") &&
+            Read("win-x64") == Read("win-arm64") && Read("win-x64-version") == "1.0.1/1.0.3" &&
+            Read("win-arm64-version") == "1.0.2/1.0.3", "shared cache and independent versions");
+        File.Delete(runs);
+        result = await runner.RunDesktopBatchAsync(x64, arm64, false, true, log, token);
+        Check(result == (0, 0) && File.ReadAllLines(runs).SequenceEqual(["pull", "node_modules.7z"]), "only explicitly refreshed archive downloads");
+        File.Delete(runs);
+        await File.WriteAllTextAsync(Path.Combine(source, "arm-fail"), "", token);
+        result = await runner.RunDesktopBatchAsync(x64, arm64, false, false, log, token);
+        Check(result.X64 == 0 && result.Arm64 != 0 && File.ReadAllLines(runs).SequenceEqual(["pull"]),
+            "failure stays isolated and caches survive");
+        File.Delete(Path.Combine(source, "arm-fail"));
+        File.Delete(Path.Combine(source, "win-x64"));
+        File.Delete(Path.Combine(source, "win-arm64"));
+        await File.WriteAllTextAsync(Path.Combine(source, "cancel"), "", token);
+        using (var stop = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            var completed = new ConcurrentQueue<(string, int)>();
+            var pending = runner.RunDesktopBatchAsync(x64, arm64, false, false, log, stop.Token,
+                onCompleted: (arch, exit) => completed.Enqueue((arch, exit)));
+            while (!pending.IsCompleted && completed.IsEmpty) await Task.Delay(40, token);
+            stop.Cancel();
+            try { await pending.WaitAsync(TimeSpan.FromSeconds(8), token); throw new Exception("batch ignored cancellation"); }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            Check(completed.SequenceEqual([("x64", 0)]), "completed x64 results survive cancellation of arm64");
+        }
+        File.Delete(Path.Combine(source, "cancel"));
+        File.Delete(Path.Combine(source, "win-x64"));
+        File.Delete(Path.Combine(source, "win-arm64"));
+        await File.WriteAllTextAsync(Path.Combine(source, "fail"), "", token);
+        try { await runner.RunDesktopBatchAsync(x64, arm64, false, false, log, token); throw new Exception("failed pull was ignored"); }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("共享准备失败")) { }
+        Check(!File.Exists(Path.Combine(source, "win-x64")) && !File.Exists(Path.Combine(source, "win-arm64")), "failed pull blocks both workers");
+        Console.WriteLine("Manual batch checks passed.");
+    }
+
     static async Task CheckPackagingVersionDefaultsAsync(string root)
     {
         var configPath = WindowsPublishConfigStore.ConfigPath;
@@ -596,7 +777,8 @@ finally
         var scripts = Path.Combine(root, "agent-desktop");
         var win = Path.Combine(scripts, "win-package");
         var source = Path.Combine(root, "agent-source");
-        var outputRoot = Path.Combine(root, "agent-output");
+        var outputRoot = Path.Combine(root, "agent-output", "win-x64");
+        var sharedCache = Path.Combine(root, "agent-output", "OpenClaw");
         Directory.CreateDirectory(win);
         Directory.CreateDirectory(source);
         await File.WriteAllTextAsync(Path.Combine(scripts, "publish-root-config.ps1"), "", token);
@@ -619,12 +801,12 @@ finally
         Check(approval.Details.Contains("当前版本：1.0.0") && approval.Details.Contains("下次版本：1.0.1") &&
             approval.Details.Contains("OpenClaw：使用缓存") && approval.Details.Contains("node_modules：使用缓存") &&
             approval.Details.Contains("Native AOT：关闭") && approval.Details.Contains("https://example.test/updates/win-x64") &&
-            approval.Details.Contains(Path.Combine(outputRoot, "OpenClaw")), "skill uses shared configuration, initial versions and cached artifacts by default");
+            approval.Details.Contains(sharedCache), "skill uses shared configuration, initial versions and cached artifacts by default");
         Check(!File.Exists(resultFile), "skill does not execute before approval");
         Check(model.Requests.Last().Contains("publish_latest_desktop_packages"), "built-in skill is exposed to the model");
         model.EnqueueText("done");
         await workspace.DecideAsync(approval.Id, true, cancellationToken: token);
-        Check(logs.Any(s => s.Contains(Path.Combine(outputRoot, "OpenClaw"))), "local log identifies the actual artifact cache directory");
+        Check(logs.Any(s => s.Contains(sharedCache)), "local log identifies the actual artifact cache directory");
         using (var result = JsonDocument.Parse(await File.ReadAllTextAsync(resultFile, token)))
         {
             Check(result.RootElement.GetProperty("current").GetString() == "1.0.0" && result.RootElement.GetProperty("next").GetString() == "1.0.1" &&
@@ -691,8 +873,8 @@ finally
             "changed patch history invalidates approval instead of running with stale versions");
         foreach (var invalid in new[] { (Next: "1.1.0", Architecture: "x64", Error: "必须大于"),
             (Next: "1.2.100", Architecture: "x64", Error: "0 到 99"),
-            (Next: "1.2.0", Architecture: "arm64", Error: "不支持"),
-            (Next: "1.2.0", Architecture: "arm,x64", Error: "不支持") })
+            (Next: "1.2.0", Architecture: "x86", Error: "CPU 架构"),
+            (Next: "1.2.0", Architecture: "mips,x64", Error: "CPU 架构") })
         {
             using var invalidWorkspace = new HarnessWorkspace(new HarnessSettings(profile.Endpoint, profile.Model, keyName, scripts, profile), logs.Enqueue, () => source, () => scripts);
             await invalidWorkspace.InitializeAsync(token);

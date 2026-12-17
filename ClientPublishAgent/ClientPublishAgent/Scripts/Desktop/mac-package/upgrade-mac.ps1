@@ -10,7 +10,8 @@
 	[string]$SigningIdentity = $env:APPLE_SIGNING_IDENTITY,
 	[string]$NotaryKeychainProfile = $env:APPLE_NOTARY_PROFILE,
 	[string]$BundleIdentifier = "com.gildata.warrenqf1",
-	[string]$InstallerOutputDirectory
+	[string]$InstallerOutputDirectory,
+	[string]$ResumeDmgNotarization
 )
 
 $ErrorActionPreference = "Stop"
@@ -84,8 +85,12 @@ if (-not [string]::IsNullOrWhiteSpace($SigningIdentity)) {
 			Join-Path $RootDirectory (".mac-update-" + [guid]::NewGuid().ToString("N"))
 		}
 		try {
-			& $packageScript -RuntimeIdentifier $RuntimeIdentifier -RootDirectory $RootDirectory -PublishDirectory $stagingDirectory `
-				-OutputDirectory $packageOutput -SigningIdentity $SigningIdentity -NotaryKeychainProfile $NotaryKeychainProfile -BundleIdentifier $BundleIdentifier
+			if ($ResumeDmgNotarization) {
+				& $packageScript -ResumeDmgNotarization $ResumeDmgNotarization -OutputDirectory $packageOutput
+			} else {
+				& $packageScript -RuntimeIdentifier $RuntimeIdentifier -RootDirectory $RootDirectory -PublishDirectory $stagingDirectory `
+					-OutputDirectory $packageOutput -SigningIdentity $SigningIdentity -NotaryKeychainProfile $NotaryKeychainProfile -BundleIdentifier $BundleIdentifier
+			}
 			if ($shouldGenerateUpgradePackage) {
 				$dmgFile = Join-Path $packageOutput "WarrenqF1-$NextVersion-$RuntimeIdentifier.dmg"
 				New-Item -ItemType Directory -Path $patchOutputDirectory -Force | Out-Null

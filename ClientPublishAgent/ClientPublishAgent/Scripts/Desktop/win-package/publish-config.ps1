@@ -1,4 +1,5 @@
 function Get-WindowsPublishRootDirectory {
+	param([ValidateSet('win-x64','win-arm64')][string]$RuntimeIdentifier = 'win-x64')
 	$configPath = Join-Path $PSScriptRoot "publish-config.json"
 	if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
 		throw "未找到 Windows 发布配置文件：$configPath"
@@ -14,6 +15,11 @@ function Get-WindowsPublishRootDirectory {
 		throw "Windows 发布 RootDirectory 必须是绝对路径：$rootDirectory"
 	}
 
+	if ($RuntimeIdentifier -eq 'win-arm64') {
+		$base = $rootDirectory.TrimEnd([char[]]@('/', '\'))
+		if ((Split-Path -Leaf $base) -eq 'win-x64') { $rootDirectory = Split-Path -Parent $base }
+		return Join-Path $rootDirectory 'win-arm64'
+	}
 	if ($rootDirectory -match '^[a-zA-Z]:[\\/]$' -or $rootDirectory -match '^\\\\[^\\]+\\[^\\]+[\\/]?$') { return $rootDirectory.TrimEnd('/') }
 	return $rootDirectory.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
 }

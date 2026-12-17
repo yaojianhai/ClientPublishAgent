@@ -1,5 +1,10 @@
 ﻿
+using System;
+using System.IO;
 using Avalonia;
+using Avalonia.Input;
+using Avalonia.Input.Platform;
+using Avalonia.Platform.Storage;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using ClientPublishAgent.ViewModels;
@@ -11,16 +16,53 @@ public partial class MainView : UserControl
     public MainView()
     {
         InitializeComponent();
+        LogBox.AddHandler(PointerWheelChangedEvent, (_, e) =>
+        {
+            if (e.Delta.Y > 0) FollowLog.IsChecked = false;
+        }, RoutingStrategies.Tunnel);
+        FollowLog.IsCheckedChanged += (_, _) =>
+        {
+            if (FollowLog.IsChecked == true) LogBox.CaretIndex = LogBox.Text?.Length ?? 0;
+        };
     }
 
     private void ScriptLogTextChanged(object? sender, TextChangedEventArgs e)
     {
-        if (sender is TextBox log) log.CaretIndex = log.Text?.Length ?? 0;
+        if (FollowLog?.IsChecked == true && sender is TextBox log) log.CaretIndex = log.Text?.Length ?? 0;
+    }
+
+    private async void OpenPath(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm || sender is not Button { Tag: string path } ||
+            TopLevel.GetTopLevel(this) is not { } top) return;
+        try
+        {
+            var opened = Directory.Exists(path) ? await top.Launcher.LaunchDirectoryInfoAsync(new DirectoryInfo(path))
+                : path == vm.LogFile && File.Exists(path) && await top.Launcher.LaunchFileInfoAsync(new FileInfo(path));
+            if (!opened) vm.Status = $"文件或目录尚未生成，或无法打开：{path}";
+        }
+        catch (Exception ex) { vm.Status = "打开失败：" + ex.Message; }
+    }
+
+    private async void CopyLog(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm || TopLevel.GetTopLevel(this)?.Clipboard is not { } clipboard) return;
+        try { await clipboard.SetTextAsync(vm.Log); }
+        catch (Exception ex) { vm.Status = "复制失败：" + ex.Message; }
     }
 
     private async void RunTaskClicked(object? sender, RoutedEventArgs e)
     {
-        if (DataContext is not MainViewModel viewModel) return;
+        if (DataContext is not MainViewModel viewModel || viewModel.IsRunning) return;
+        var action = (sender as Button)?.Tag as string;
+        if (action == "retry") viewModel.SelectFailed();
+        if (!viewModel.HasSelection) return;
+        var resume = action == "notary" || (action == "retry" && OperatingSystem.IsWindows() && !viewModel.IsBatch);
+        if (action == "notary" && (viewModel.IsBatch || string.IsNullOrWhiteSpace(viewModel.SigningIdentity)))
+        {
+            viewModel.Status = "继续公证需单选架构，并填写原签名身份、公证配置和目标版本。";
+            return;
+        }
         if (TopLevel.GetTopLevel(this) is not Window owner)
         {
             viewModel.Status = "无法打开打包确认窗口。";
@@ -52,7 +94,13 @@ public partial class MainView : UserControl
             {
                 new TextBlock
                 {
-                    Text = "打包前将对源码仓库执行 git pull --ff-only。请确认已检查本地修改并备份发布目录；脚本可能清理暂存目录，更新旧版本基线和差分产物。是否继续？",
+                    Text = $"{viewModel.SelectedSystem} · {viewModel.SelectedReleaseType}\n" +
+                        (viewModel.X64.Selected ? $"x64　{viewModel.X64.CurrentVersion} → {viewModel.X64.NextVersion}\n" : "") +
+                        (viewModel.Arm64.Selected ? $"arm64　{viewModel.Arm64.CurrentVersion} → {viewModel.Arm64.NextVersion}\n" : "") +
+                        (action == "notary" ? "校验原签名 DMG 及暂存目录，继续公证，不重新编译。" :
+                         resume ? "校验上次编译结果，可复用时直接继续打包，否则拉取代码并重新编译。" :
+                         viewModel.IsBatch ? "两个架构共用一次 git pull --ff-only 和依赖下载，随后并行打包。" : "打包前将执行 git pull --ff-only。") +
+                        "请确认已检查本地修改并备份发布目录。脚本可能清理暂存目录，更新旧版本基线和差分产物。是否继续？",
                     TextWrapping = Avalonia.Media.TextWrapping.Wrap
                 },
                 new StackPanel
@@ -65,6 +113,6 @@ public partial class MainView : UserControl
             }
         };
         await dialog.ShowDialog(owner);
-        if (confirmed) await viewModel.RunAfterConfirmationAsync();
+        if (confirmed) await viewModel.RunAfterConfirmationAsync(resume);
     }
 }

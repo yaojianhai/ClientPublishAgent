@@ -1,0 +1,44 @@
+$ErrorActionPreference = 'Stop'
+$scripts = Join-Path (Split-Path $PSScriptRoot) 'ClientPublishAgent/Scripts/Desktop'
+$test = Join-Path ([IO.Path]::GetTempPath()) ('mac-resume-flow-' + [guid]::NewGuid().ToString('N'))
+$mac = Join-Path $test 'mac-package'
+$root = Join-Path $test 'osx-arm64'
+$stage = Join-Path $root 'StagingRelease'
+$pending = Join-Path $root ('.mac-notary-' + [guid]::NewGuid().ToString('N'))
+try {
+	New-Item -ItemType Directory -Path $mac,$stage,$pending -Force | Out-Null
+	foreach ($name in 'backup-staging-release.ps1','publish-root-config.ps1','publish-openclaw.ps1') {
+		Copy-Item (Join-Path $scripts $name) -Destination $test
+	}
+	foreach ($name in 'mac-publish&upgrade&package.ps1','upgrade-mac.ps1') {
+		Copy-Item -LiteralPath (Join-Path $scripts "mac-package/$name") -Destination $mac
+	}
+	. (Join-Path $test 'publish-openclaw.ps1')
+	function uname { $global:LASTEXITCODE=0; 'arm64' }
+	function Initialize-MacBinaryDeltaTool { return }
+	Set-Content (Join-Path $mac 'publish-mac.ps1') "throw 'Retry must not publish again'"
+	Set-Content (Join-Path $mac 'package-mac.ps1') @'
+param($ResumeDmgNotarization,$OutputDirectory)
+if (-not $ResumeDmgNotarization -or -not (Test-Path -LiteralPath $ResumeDmgNotarization)) { throw 'Missing resume record' }
+$state = Get-Content $ResumeDmgNotarization -Raw | ConvertFrom-Json
+[void][IO.Directory]::CreateDirectory($OutputDirectory)
+Set-Content (Join-Path $OutputDirectory $state.FileName) 'resumed signed DMG'
+'@
+	Set-Content (Join-Path $stage 'generalupdate.manifest.json') '{"clientVersion":"1.0.1"}'
+	$state = @{ Profile='test'; Identity='fixture'; FileName='WarrenqF1-1.0.1-osx-arm64.dmg'; Bundle='com.gildata.warrenqf1'; StagingHash=(Get-OpenClawTreeHash $stage) }
+	$state | ConvertTo-Json | Set-Content (Join-Path $pending 'resume.json')
+	$wrapper = Join-Path $mac 'mac-publish&upgrade&package.ps1'
+	$params = @{ CurrentVersion='1.0.0'; NextVersion='1.0.1'; RootDirectory=$root; SigningIdentity='fixture'; NotaryKeychainProfile='test'; RuntimeIdentifier='osx-arm64'; PackageType='upgrade-installer'; OssHost='https://example.test/osx-arm64' }
+	try { & $wrapper @params; throw 'duplicate accepted' } catch { if ($_.Exception.Message -notmatch '继续公证') { throw } }
+	Set-Content (Join-Path $stage 'unexpected') 'modified'
+	try { & $wrapper @params -ResumeFailed; throw 'changed staging accepted' } catch { if ($_.Exception.Message -notmatch '暂存内容无法匹配') { throw } }
+	Remove-Item -LiteralPath (Join-Path $stage 'unexpected')
+	$env:MAC_BINARY_DELTA_TOOL = $null
+	& $wrapper @params -ResumeFailed
+	foreach ($file in 'OutputPatchPackage/mac_app_update.json','OutputPatchPackage/app_v1.0.0_to_v1.0.1.dmg','output/WarrenqF1-1.0.1-osx-arm64.dmg','back_1.0.1/generalupdate.manifest.json') {
+		if (-not [IO.File]::Exists((Join-Path $root $file))) { throw "Missing $file" }
+	}
+	Write-Host 'macOS combined release resume flow passed.'
+} finally {
+	if ((Resolve-Path -LiteralPath $test).Path -eq [IO.Path]::GetFullPath($test)) { Remove-Item -LiteralPath $test -Recurse -Force }
+}

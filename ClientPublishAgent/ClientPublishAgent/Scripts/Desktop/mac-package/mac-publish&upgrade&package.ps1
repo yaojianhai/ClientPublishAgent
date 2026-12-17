@@ -15,6 +15,8 @@
 	[ValidateSet("true", "false")]
 	[string]$PublishAot = "true",
 	[ValidateSet("", "true", "false")][string]$RefreshOpenClaw = "",
+	[string]$PreparedArtifactDirectory,
+	[switch]$ResumeFailed,
 	[ValidateSet("", "true", "false")][string]$RefreshNodeModules = ""
 )
 
@@ -48,6 +50,7 @@ $publishParameters = @{ RootDirectory = $rootDirectory }
 $publishParameters.PublishAot = $publishAotEnabled
 if ($RefreshOpenClaw -ne "") { $publishParameters.RefreshOpenClaw = $RefreshOpenClaw }
 if ($RefreshNodeModules -ne "") { $publishParameters.RefreshNodeModules = $RefreshNodeModules }
+if ($PreparedArtifactDirectory) { $publishParameters.PreparedArtifactDirectory = $PreparedArtifactDirectory }
 if (-not [string]::IsNullOrWhiteSpace($SourceDirectory)) { $publishParameters.SourceDirectory = $SourceDirectory }
 $publishParameters.RootDirectory = $rootDirectory
 $upgradeParameters.RootDirectory = $rootDirectory
@@ -69,7 +72,36 @@ if (-not [string]::IsNullOrWhiteSpace($OssHost)) { $upgradeParameters.OssHost = 
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) { $packageParameters.OutputDirectory = Join-Path $rootDirectory "output" } else { $packageParameters.OutputDirectory = $OutputDirectory }
 $packageParameters.SigningIdentity = $SigningIdentity
 $packageParameters.NotaryKeychainProfile = $NotaryKeychainProfile
-& $publishScript @publishParameters
+if (Test-Path -LiteralPath (Join-Path $rootDirectory "back_$NextVersion")) { throw "备份 back_$NextVersion 已存在，请检查版本号。" }
+$resume = $null
+if ($hasSigningIdentity -and [IO.Directory]::Exists($rootDirectory)) {
+	$pending = @(foreach ($dir in Get-ChildItem -LiteralPath $rootDirectory -Directory -Filter '.mac-notary-*' -Force) {
+		if ($dir.Name -cnotmatch '^\.mac-notary-[0-9a-f]{32}$' -or $dir.LinkTarget) { continue }
+		$file = Join-Path $dir.FullName 'resume.json'
+		if (-not [IO.File]::Exists($file)) { continue }
+		$state = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+		if ($state.FileName -ceq "WarrenqF1-$NextVersion-$runtimeIdentifierForRoot.dmg") { $file }
+	})
+	if ($pending.Count -gt 1) { throw '发现多份同版本公证记录，请核对后单独恢复。' }
+	if ($pending.Count -eq 1) {
+		if (-not $ResumeFailed) { throw '发现同版本待完成的 DMG 公证。请使用继续公证，避免重复提交。' }
+		$resume = $pending[0]
+		$state = Get-Content -LiteralPath $resume -Raw | ConvertFrom-Json
+		. (Join-Path $scriptsDirectory 'publish-openclaw.ps1')
+		if ($state.Profile -cne $NotaryKeychainProfile -or $state.Identity -cne $SigningIdentity -or $state.Bundle -cne $BundleIdentifier -or
+			-not $state.StagingHash -or $state.StagingHash -cne (Get-OpenClawTreeHash $packageParameters.PublishDirectory)) {
+			throw "原签名配置或暂存内容无法匹配，请核对后使用 package-mac.ps1 -ResumeDmgNotarization 单独恢复：$resume"
+		}
+		Write-Host '[阶段] 继续上次 DMG 公证'
+		$packageParameters.ResumeDmgNotarization = $resume
+		$upgradeParameters.ResumeDmgNotarization = $resume
+	}
+}
+if (-not $resume) {
+	if ($ResumeFailed) { throw '未找到匹配的 DMG 公证记录，请核对目标版本和架构。' }
+	& $publishScript @publishParameters
+}
+Write-Host '[阶段] 生成 macOS 分发文件'
 $upgradeParameters.SigningIdentity = $SigningIdentity
 $upgradeParameters.NotaryKeychainProfile = $NotaryKeychainProfile
 if ($hasSigningIdentity -and $PackageType -in "upgrade", "upgrade-installer") {

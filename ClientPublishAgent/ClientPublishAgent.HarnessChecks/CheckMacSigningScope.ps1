@@ -6,7 +6,8 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$to
 if ($errors.Count) { throw 'Failed to parse packaging script.' }
 $function = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Sign-OwnMacCode' }, $true)
 if (-not $function) { throw 'Signing function not found.' }
-. ([scriptblock]::Create($function.Extent.Text))
+$macScripts = Split-Path -Parent $path
+. ([scriptblock]::Create($function.Extent.Text.Replace('$PSScriptRoot', '$macScripts')))
 $script:commands = @()
 function Invoke-NativeCommand {
     param($Name, [string[]]$Arguments)

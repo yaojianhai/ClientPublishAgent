@@ -24,7 +24,7 @@ try {
 	'{"RootDirectory":"D:\\Publish\\win-x64"}' | Set-Content -LiteralPath $config -Encoding utf8
 	if ((Resolve-DesktopOssHost -RuntimeIdentifier win-x64) -cne "https://cloud.gildata.com/gil/upgrade/WarrenQ/WarrenqF1/win-x64") { throw "旧配置默认地址错误。" }
 	'{"OssHost":"https://updates.example.test/custom/"}' | Set-Content -LiteralPath $config -Encoding utf8
-	foreach ($runtime in @("win-x64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64")) {
+	foreach ($runtime in @("win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64")) {
 		if ((Resolve-DesktopOssHost -RuntimeIdentifier $runtime) -cne "https://updates.example.test/custom/$runtime") { throw "运行时地址错误：$runtime" }
 	}
 	if ((Resolve-DesktopOssHost -RuntimeIdentifier linux-x64 -OssHost "http://override.test/full") -cne "http://override.test/full") { throw "显式地址被修改。" }
@@ -40,7 +40,7 @@ try {
 		if ($errors.Count -gt 0) { throw "脚本语法错误：$file $errors" }
 	}
 	if ($IsWindows) {
-		foreach ($name in @("upgrade-win-x64.ps1", "publish-config.ps1", "GeneralUpdate.Tools.Cmd.exe")) {
+		foreach ($name in @("upgrade-win-x64.ps1", "release-windows.ps1", "publish-config.ps1", "GeneralUpdate.Tools.Cmd.exe")) {
 			Copy-Item -LiteralPath (Join-Path $scripts "win-package/$name") -Destination $configDirectory
 		}
 		Copy-Item -LiteralPath (Join-Path $scripts "backup-staging-release.ps1") -Destination $root
@@ -49,6 +49,7 @@ try {
 		$old = Join-Path $output "OldRelease"
 		$staging = Join-Path $output "StagingRelease"
 		New-Item -ItemType Directory -Path $old, $staging -Force | Out-Null
+		Set-Content -LiteralPath (Join-Path $old 'generalupdate.manifest.json') -Value '{"clientVersion":"1.0.0"}'
 		Set-Content -LiteralPath (Join-Path $old "sample.txt") -Value "old"
 		Set-Content -LiteralPath (Join-Path $staging "sample.txt") -Value "new"
 		& (Join-Path $configDirectory "upgrade-win-x64.ps1") -CurrentVersion 1.0.0 -NextVersion 1.0.1 -RootDirectory $output -BackupStagingRelease $false

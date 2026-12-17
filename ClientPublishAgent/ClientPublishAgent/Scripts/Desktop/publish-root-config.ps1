@@ -6,10 +6,42 @@ function Sync-DesktopSource {
 	if (-not (Get-Command git -CommandType Application -ErrorAction SilentlyContinue)) {
 		throw "未找到 Git，请先安装 Git 并配置 PATH。"
 	}
+	Write-Host '[阶段] 拉取源码'
 	Write-Host "打包前拉取源码（仅允许快进）：$SourceDirectory"
 	& git -C $SourceDirectory pull --ff-only
 	if ($LASTEXITCODE -ne 0) { throw "Git 拉取失败（退出代码：$LASTEXITCODE），已停止发布。请检查网络、认证、上游分支及本地修改。" }
-	Write-Host "源码拉取完成。"
+	$commit = & git -C $SourceDirectory rev-parse --short HEAD
+	if ($LASTEXITCODE -ne 0) { throw '无法读取源码提交号。' }
+	Write-Host "源码拉取完成，提交 $commit"
+}
+
+function Assert-DesktopBuildInputs {
+	param([string[]]$Projects, [string]$Node, [string]$Root)
+	foreach ($path in @($Projects) + $Node) {
+		if (-not [IO.File]::Exists($path)) { throw "打包输入缺失：$path" }
+	}
+	foreach ($command in 'dotnet','tar') {
+		if (-not (Get-Command $command -CommandType Application -ErrorAction SilentlyContinue)) { throw "未找到工具：$command" }
+	}
+	$driveRoot = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Root))
+	if ($driveRoot.StartsWith('\\')) { return }
+	$drive = [IO.DriveInfo]::new($driveRoot)
+	if ($drive.IsReady -and $drive.AvailableFreeSpace -lt 5GB) {
+		Write-Warning "输出盘可用空间不足 5 GiB，编译、安装包和备份可能占用大量空间。"
+	}
+}
+
+function Assert-DesktopPublishedFiles {
+	param([string]$Directory, [string]$Runtime)
+	$windows = $Runtime.StartsWith('win-')
+	$suffix = if ($windows) { '.exe' } else { '' }
+	$sevenZip = if ($windows) { '7za.exe' } else { '7zz' }
+	foreach ($relative in "WarrenqF1.Desktop$suffix", "update/WarrenqF1.Updater$suffix", "WarrenqAIEngine/Launcher/WarrenqAILauncher$suffix",
+		"WarrenqAIEngine/node/node$suffix", "WarrenqAIEngine/$sevenZip", 'WarrenqAIEngine/warrenqai/wqfaos.mjs',
+		'WarrenqAIEngine/warrenqai/dist.7z', 'WarrenqAIEngine/warrenqai/node_modules.7z') {
+		$file = [IO.FileInfo]::new((Join-Path $Directory $relative))
+		if (-not $file.Exists -or $file.Length -eq 0) { throw "发布文件缺失或为空：$($file.FullName)" }
+	}
 }
 
 function Resolve-DesktopPublishRootDirectory {
@@ -43,7 +75,7 @@ function Resolve-DesktopPublishRootDirectory {
 
 function Resolve-DesktopOssHost {
 	param(
-		[Parameter(Mandatory)][ValidateSet("win-x64", "linux-arm64", "linux-x64", "osx-arm64", "osx-x64")][string]$RuntimeIdentifier,
+		[Parameter(Mandatory)][ValidateSet("win-x64", "win-arm64", "linux-arm64", "linux-x64", "osx-arm64", "osx-x64")][string]$RuntimeIdentifier,
 		[string]$OssHost
 	)
 	if (-not [string]::IsNullOrWhiteSpace($OssHost)) { return $OssHost }
@@ -57,7 +89,7 @@ function Resolve-DesktopOssHost {
 		-not [string]::IsNullOrEmpty($uri.UserInfo) -or -not [string]::IsNullOrEmpty($uri.Query) -or -not [string]::IsNullOrEmpty($uri.Fragment)) {
 		throw "升级基础地址无效，请在打包配置中填写不包含账号、查询参数或片段的 HTTP/HTTPS 地址。"
 	}
-	if ($uri.AbsolutePath.TrimEnd('/').Split('/')[-1] -cin @('win-x64', 'linux-x64', 'linux-arm64', 'osx-x64', 'osx-arm64')) {
+	if ($uri.AbsolutePath.TrimEnd('/').Split('/')[-1] -cin @('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64', 'osx-x64', 'osx-arm64')) {
 		throw "升级基础地址不能包含平台和架构后缀。"
 	}
 	return $baseAddress.TrimEnd('/') + "/" + $RuntimeIdentifier

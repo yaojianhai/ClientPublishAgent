@@ -2,6 +2,8 @@
 using System.ComponentModel;
 using System.Collections.Generic;
 using System.IO;
+using System.Diagnostics;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -9,18 +11,27 @@ using System.Threading;
 using System.Threading.Tasks;
 using ClientPublishAgent.Services;
 using ClientPublishAgent.Services.Harness;
-using ClientPublishAgent.Resources;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
 namespace ClientPublishAgent.ViewModels;
 
+public partial class ManualPackageTarget(string architecture) : ViewModelBase
+{
+    public string Architecture { get; } = architecture;
+    [ObservableProperty] public partial string Stage { get; set; } = "等待开始";
+    [ObservableProperty] public partial bool Busy { get; set; }
+    [ObservableProperty] public partial bool Failed { get; set; }
+    [ObservableProperty] public partial string OutputPath { get; set; } = "";
+    [ObservableProperty] public partial bool Selected { get; set; }
+    [ObservableProperty] public partial string CurrentVersion { get; set; } = "1.0.0";
+    [ObservableProperty] public partial string NextVersion { get; set; } = "1.0.0";
+}
+
 public partial class MainViewModel : ViewModelBase
 {
-    private const string InitialVersion = "1.0.0";
     private readonly PowerShellTaskRunner _runner = new();
-    private readonly PackagingPathsStore _pathsStore = new();
     private readonly MacSigningSettingsStore _signingSettings;
     private bool _signingSettingsReady;
     private CancellationTokenSource? _cancellation;
@@ -34,18 +45,34 @@ public partial class MainViewModel : ViewModelBase
         NativeHost.MacOS => "macOS",
         _ => "Linux"
     };
-    private string _selectedArchitecture = RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "arm64" : "x64";
+    private static readonly bool NativeArm64 = RuntimeInformation.OSArchitecture == Architecture.Arm64;
+    public ManualPackageTarget X64 { get; } = new("x64") { Selected = !NativeArm64 };
+    public ManualPackageTarget Arm64 { get; } = new("arm64") { Selected = NativeArm64 };
+    public bool IsBatch => X64.Selected && Arm64.Selected;
+    public bool HasSelection => X64.Selected || Arm64.Selected;
+    public string RunLabel => IsBatch ? "并行打包 x64 和 arm64" : HasSelection ? $"打包 {SelectedArchitecture}" : "请选择架构";
+    [ObservableProperty] public partial bool RefreshOpenClaw { get; set; }
+    [ObservableProperty] public partial bool RefreshNodeModules { get; set; }
+
+    // Agent 未指定架构时仍使用单个目标，手工双选时优先使用本机架构。
+    private ManualPackageTarget Primary => X64.Selected == Arm64.Selected ? (NativeArm64 ? Arm64 : X64) : X64.Selected ? X64 : Arm64;
     public string SelectedArchitecture
     {
-        get => _selectedArchitecture;
+        get => Primary.Architecture;
         set
         {
             if (value is not ("x64" or "arm64")) throw new ArgumentOutOfRangeException(nameof(value));
-            if (SetProperty(ref _selectedArchitecture, value))
-            {
-                RefreshVersions();
-            }
+            X64.Selected = value == "x64";
+            Arm64.Selected = value == "arm64";
         }
+    }
+    private void TargetChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(ManualPackageTarget.Selected)) return;
+        OnPropertyChanged(nameof(SelectedArchitecture));
+        OnPropertyChanged(nameof(HasSelection));
+        OnPropertyChanged(nameof(IsBatch));
+        OnPropertyChanged(nameof(RunLabel));
     }
 
     private string _selectedReleaseType = "升级+安装包";
@@ -54,24 +81,8 @@ public partial class MainViewModel : ViewModelBase
         get => _selectedReleaseType;
         set => SetProperty(ref _selectedReleaseType, value);
     }
-    private string _currentVersion = InitialVersion;
-    public string CurrentVersion
-    {
-        get => _currentVersion;
-        set => SetProperty(ref _currentVersion, value);
-    }
-    private string _nextVersion = InitialVersion;
-    public string NextVersion
-    {
-        get => _nextVersion;
-        set => SetProperty(ref _nextVersion, value);
-    }
-    private string _versionSourceStatus = "";
-    public string VersionSourceStatus
-    {
-        get => _versionSourceStatus;
-        private set => SetProperty(ref _versionSourceStatus, value);
-    }
+    public string CurrentVersion => Primary.CurrentVersion;
+    public string NextVersion => Primary.NextVersion;
     [ObservableProperty] public partial string SigningIdentity { get; set; } = Environment.GetEnvironmentVariable("APPLE_SIGNING_IDENTITY") ?? "";
     [ObservableProperty] public partial string NotaryKeychainProfile { get; set; } = Environment.GetEnvironmentVariable("APPLE_NOTARY_PROFILE") ?? "";
     [ObservableProperty] public partial string SigningSettingsStatus { get; set; } = "";
@@ -80,8 +91,6 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] public partial bool IsRunning { get; set; }
     [ObservableProperty] public partial string Status { get; set; } = "准备就绪";
     [ObservableProperty] public partial string Log { get; set; } = "";
-    [ObservableProperty] public partial string ScriptInput { get; set; } = "";
-    [ObservableProperty] public partial bool IsScriptInputAvailable { get; set; }
 
     public string DesktopScriptsDirectory => Path.Combine(AppContext.BaseDirectory, "Scripts", "Desktop");
     public string MarketServerScriptsDirectory => Path.Combine(AppContext.BaseDirectory, "Scripts", "MarketServer");
@@ -107,12 +116,10 @@ public partial class MainViewModel : ViewModelBase
         {
             SigningSettingsStatus = "读取 macOS 签名配置失败，自动保存已暂停：" + ex.Message;
         }
+        _timer.Tick += (_, _) => UpdateDisplay();
+        X64.PropertyChanged += TargetChanged;
+        Arm64.PropertyChanged += TargetChanged;
         WindowsPublishConfigStore.ConfigurationChanged += PublishConfigurationChanged;
-        _runner.InputAvailabilityChanged += available => Dispatcher.UIThread.Invoke(() =>
-        {
-            IsScriptInputAvailable = available;
-            if (!available) ScriptInput = "";
-        });
         RefreshVersions();
     }
 
@@ -133,183 +140,229 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
-    private bool TryGetPluginSelection(out string plugin, out string runtime, out string reason)
+    private static (string Plugin, string Runtime) GetPluginSelection(ManualPackageTarget target) => TaskCatalog.Host switch
     {
-        var host = TaskCatalog.Host;
-        plugin = host switch
-        {
-            NativeHost.Windows => "windows-package",
-            NativeHost.Linux => "linux-package",
-            NativeHost.MacOS => "macos-package",
-            _ => ""
-        };
-        runtime = (host, SelectedArchitecture) switch
-        {
-            (NativeHost.Windows, "x64") => "win-x64",
-            (NativeHost.Windows, "arm64") => "win-arm64",
-            (NativeHost.Linux, "x64") => "linux-x64",
-            (NativeHost.Linux, "arm64") => "linux-arm64",
-            (NativeHost.MacOS, "x64") => "osx-x64",
-            (NativeHost.MacOS, "arm64") => "osx-arm64",
-            _ => ""
-        };
-        if (plugin.Length == 0)
-        {
-            reason = "当前运行系统不支持手工打包。";
-            return false;
-        }
-        if (runtime.Length == 0)
-        {
-            reason = SelectedArchitecture.Length == 0
-                ? "当前运行进程架构不支持发布。"
-                : $"当前主机不支持在此执行 {SelectedSystem} {SelectedArchitecture} 原生发布。";
-            return false;
-        }
-        if (!TaskCatalog.Get(plugin).Supports(TaskCatalog.Host, runtime))
-        {
-            reason = $"当前发布脚本不支持 {SelectedSystem} {SelectedArchitecture} 目标。";
-            return false;
-        }
-        reason = "";
-        return true;
-    }
+        NativeHost.Windows => ("windows-package", "win-" + target.Architecture),
+        NativeHost.MacOS => ("macos-package", "osx-" + target.Architecture),
+        NativeHost.Linux => ("linux-package", "linux-" + target.Architecture),
+        _ => throw new PlatformNotSupportedException("当前系统不支持手工打包。")
+    };
 
-    private void PublishConfigurationChanged() => Dispatcher.UIThread.Post(() =>
-    {
-        RefreshVersions();
-    });
+    private void PublishConfigurationChanged() => Dispatcher.UIThread.Post(RefreshVersions);
 
     private void RefreshVersions()
     {
-        if (!TryGetPluginSelection(out var plugin, out var runtime, out var reason))
+        if (IsRunning) return;
+        foreach (var target in new[] { X64, Arm64 })
         {
-            CurrentVersion = NextVersion = InitialVersion;
-            VersionSourceStatus = reason;
-            return;
+            try
+            {
+                var (plugin, runtime) = GetPluginSelection(target);
+                var root = TaskCatalog.GetDesktopOutputRoot(plugin, DesktopScriptsDirectory, runtime);
+                target.OutputPath = root;
+                var versions = PackagingVersionReader.GetLatestPatchVersions(root);
+                target.CurrentVersion = versions?.CurrentVersion ?? "1.0.0";
+                target.NextVersion = versions?.NextVersion ?? "1.0.0";
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or
+                InvalidDataException or ArgumentException or NotSupportedException)
+            {
+                target.CurrentVersion = target.NextVersion = "1.0.0";
+                Status = $"{target.Architecture} 自动读取版本失败：{ex.Message}";
+            }
         }
+        UpdateCache();
+    }
 
+    private DesktopReleasePlan PrepareTarget(ManualPackageTarget target, string source)
+    {
+        var (plugin, runtime) = GetPluginSelection(target);
+        var current = ParseVersion(target.CurrentVersion, $"{runtime} 当前版本");
+        var next = ParseVersion(target.NextVersion, $"{runtime} 目标版本");
+        if (next < current) throw new InvalidOperationException($"{runtime} 目标版本不能小于当前版本。");
+        var type = SelectedReleaseType switch { "升级包" => "upgrade", "安装包" => "installer", _ => "upgrade-installer" };
+        var command = TaskCatalog.Get(plugin).Prepare(new PluginRequest(plugin, DesktopScriptsDirectory, runtime,
+            current.ToString(), next.ToString(), "", source, type, PublishAot, SigningIdentity.Trim(), NotaryKeychainProfile.Trim(),
+            RefreshOpenClaw: IsBatch ? null : RefreshOpenClaw,
+            RefreshNodeModules: IsBatch ? null : RefreshNodeModules));
+        if (_resume && !IsBatch && TaskCatalog.Host is NativeHost.Windows or NativeHost.MacOS)
+            command = command with { Arguments = [.. command.Arguments, "-ResumeFailed"] };
+        target.OutputPath = command.OutputRoot;
+        return DesktopReleasePlan.Create(command, runtime, current.ToString(), next.ToString(), type,
+            IsMacOSSelected && !string.IsNullOrWhiteSpace(SigningIdentity));
+    }
+
+    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(150) };
+    private readonly Stopwatch _watch = new();
+    private PackagingRunLog? _runLog;
+    private bool _resume;
+    public string[] LogFilters { get; } = ["全部日志", "x64", "arm64", "仅错误"];
+    [ObservableProperty] public partial string LogFilter { get; set; } = "全部日志";
+    [ObservableProperty] public partial string Elapsed { get; set; } = "00:00";
+    [ObservableProperty] public partial string CachePath { get; set; } = "";
+    [ObservableProperty] public partial string CacheStatus { get; set; } = "";
+    [ObservableProperty] public partial string LogFile { get; set; } = "";
+    [ObservableProperty] public partial bool CanRetry { get; set; }
+    public string LogFolder => PackagingRunLog.Folder;
+
+    partial void OnLogFilterChanged(string value) => UpdateDisplay(true);
+
+    private void UpdateDisplay(bool force = false)
+    {
+        if (_runLog is null) return;
+        if (_runLog.Snapshot(LogFilter, force) is { } text) Log = text;
+        Elapsed = _watch.Elapsed.ToString(_watch.Elapsed.TotalHours >= 1 ? @"hh\:mm\:ss" : @"mm\:ss");
+        foreach (var target in new[] { X64, Arm64 })
+            if (target.Busy && _runLog.Stage(target.Architecture) is { } stage) target.Stage = stage;
+    }
+
+    private void UpdateCache()
+    {
         try
         {
-            var outputRoot = TaskCatalog.GetDesktopOutputRoot(plugin, DesktopScriptsDirectory, runtime);
-            var versions = PackagingVersionReader.GetLatestPatchVersions(outputRoot);
-            CurrentVersion = versions?.CurrentVersion ?? InitialVersion;
-            NextVersion = versions?.NextVersion ?? InitialVersion;
-            VersionSourceStatus = versions.HasValue
-                ? "已从最近输出的升级包自动读取当前版本，并计算下次版本。"
-                : $"未找到历史升级包，当前版本和目标版本均默认为 {InitialVersion}。";
+            CachePath = TaskCatalog.GetDesktopArtifactDirectory(X64.OutputPath);
+            string Describe(string file)
+            {
+                var item = new FileInfo(Path.Combine(CachePath, file));
+                return item.Exists && item.Length > 0 ? $"{item.Length / 1048576d:N1} MiB" : "待准备";
+            }
+            CacheStatus = $"OpenClaw  {Describe("openclaw-release.tgz")}   ·   node_modules  {Describe("node_modules.7z")}";
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or
-            InvalidDataException or ArgumentException or NotSupportedException)
+        catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException)
         {
-            CurrentVersion = NextVersion = InitialVersion;
-            VersionSourceStatus = "自动读取版本失败：" + ex.Message;
+            CacheStatus = "无法读取缓存信息";
         }
     }
 
-    public async Task RunAfterConfirmationAsync()
+    public async Task RunAfterConfirmationAsync(bool resume = false)
     {
+        if (IsRunning) return;
         IsConfirmed = true;
+        _resume = resume;
         try { await RunCommand.ExecuteAsync(null); }
-        finally { IsConfirmed = false; }
+        finally { IsConfirmed = false; _resume = false; }
+    }
+
+    public void SelectFailed()
+    {
+        X64.Selected = X64.Failed;
+        Arm64.Selected = Arm64.Failed;
+    }
+
+    private void Finish(ManualPackageTarget target, DesktopReleasePlan plan, int code)
+    {
+        target.Busy = false;
+        try
+        {
+            if (code != 0) throw new InvalidOperationException($"脚本退出代码 {code}");
+            var details = plan.Verify(_runLog!);
+            target.Stage = $"{plan.Next} · {details} · {_watch.Elapsed:mm\\:ss}";
+            target.Failed = false;
+            if (plan.Type != "installer" && (plan.Current != plan.Next || !plan.SignedMac))
+            {
+                target.CurrentVersion = plan.Next;
+                try { target.NextVersion = PackagingVersionReader.IncrementVersion(plan.Next); }
+                catch (InvalidDataException e) { AppendLog(e.Message); }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or InvalidOperationException)
+        {
+            target.Failed = true;
+            target.Stage = "失败 · " + (_runLog?.Stage(target.Architecture) ?? "检查产物") + " · " + e.Message;
+        }
+        AppendLog($"[{target.Architecture}] {target.Stage}");
     }
 
     [RelayCommand]
     private async Task RunAsync()
     {
         if (IsRunning) return;
+        if (!IsConfirmed || !HasSelection) { Status = "请选择架构并确认发布目录及备份。"; return; }
+        var targets = new[] { X64, Arm64 }.Where(t => t.Selected).ToArray();
+        IsRunning = true;
+        CanRetry = false;
+        IsConfirmed = false;
+        _watch.Restart();
+        _runLog = new PackagingRunLog(LogFolder, string.Join("-", targets.Select(t => t.Architecture)));
+        LogFile = _runLog.FilePath;
+        Log = "";
+        LogFilter = "全部日志";
+        _timer.Start();
+        foreach (var target in targets)
+        {
+            target.Failed = false;
+            target.Busy = true;
+            target.Stage = "检查打包配置";
+            AppendLog($"[{target.Architecture}] {SelectedReleaseType} · {target.CurrentVersion} → {target.NextVersion} · AOT {PublishAot}");
+        }
         try
         {
-            if (!IsConfirmed)
-                throw new InvalidOperationException("请先确认已检查发布目录及备份。");
-            if (!TryGetPluginSelection(out var plugin, out var runtime, out var selectionError))
-                throw new PlatformNotSupportedException(selectionError);
-            if (IsMacOSSelected && SelectedReleaseType != "升级包" &&
-                string.IsNullOrWhiteSpace(SigningIdentity) != string.IsNullOrWhiteSpace(NotaryKeychainProfile))
-                throw new InvalidOperationException("macOS 完整分发要求同时填写 Developer ID 签名身份和 notarytool 钥匙串配置名称；两项都留空时生成未签名测试包。");
-
-            var current = ParseVersion(CurrentVersion, "当前版本");
-            var next = ParseVersion(NextVersion, "目标版本");
-            if (next < current)
-                throw new InvalidOperationException("目标版本不能小于当前版本；版本相同时将跳过升级包生成，只打包安装包。");
-
-            var sourceRoot = PackagingPathProvider.ResolveRepositoryRoot(SourceDirectory);
-            if (!Directory.Exists(sourceRoot)) throw new DirectoryNotFoundException("源码仓库目录不存在：" + sourceRoot);
-            var project = Path.Combine(SourceDirectory, "WarrenqF1.Desktop", "WarrenqF1.Desktop.csproj");
-            if (!File.Exists(project))
-                throw new FileNotFoundException("打包脚本还需要目标项目源码和依赖，未找到项目文件：" + project, project);
-
+            if (IsMacOSSelected && string.IsNullOrWhiteSpace(SigningIdentity) != string.IsNullOrWhiteSpace(NotaryKeychainProfile))
+                throw new InvalidOperationException("macOS 分发需同时填写签名身份和公证配置，或两项都留空生成测试包。");
+            var source = _resume && IsMacOSSelected ? "" : SourceDirectory;
+            _cancellation = new CancellationTokenSource();
+            var token = _cancellation.Token;
+            if (!(_resume && IsMacOSSelected))
             {
-                var scriptsRoot = DesktopScriptsDirectory;
-                var packageType = SelectedReleaseType switch
-                {
-                    "升级包" => "upgrade",
-                    "安装包" => "installer",
-                    _ => "upgrade-installer"
-                };
-                var command = TaskCatalog.Get(plugin).Prepare(new PluginRequest(plugin, scriptsRoot, runtime,
-                    CurrentVersion.Trim(), NextVersion.Trim(), "", SourceDirectory, packageType, PublishAot,
-                    SigningIdentity.Trim(), NotaryKeychainProfile.Trim()));
-                IsRunning = true; IsConfirmed = false;
-                _cancellation = new CancellationTokenSource();
-                AppendLog("输出根目录：" + command.OutputRoot);
-                Status = "运行跨平台插件；可取消";
-                var pluginCode = await RunPluginCommandAsync(command, new Progress<string>(AppendOutput), _cancellation.Token);
-                _cancellation.Token.ThrowIfCancellationRequested();
-                Status = $"插件退出代码：{pluginCode}，请检查日志/产物。";
-                return;
+                PackagingPathProvider.ResolveRepositoryRoot(source);
+                foreach (var project in new[] { "WarrenqF1.Desktop/WarrenqF1.Desktop.csproj", "WarrenqF1.Updater/WarrenqF1.Updater.csproj",
+                    "OpenClaw/WarrenqF1.OpenClawLauncher/WarrenqAILauncher.csproj" })
+                    if (!File.Exists(Path.Combine(source, project))) throw new FileNotFoundException("未找到项目：" + project);
             }
-            throw new InvalidOperationException("未能准备发布插件任务。");
+            var plans = targets.Select(t => PrepareTarget(t, source)).ToArray();
+            foreach (var plan in plans) AppendLog($"[{plan.Runtime.Split('-')[1]}] 输出目录：{plan.Command.OutputRoot}");
+            if (IsBatch)
+            {
+                Status = "正在准备共享源码及依赖";
+                await _runner.RunDesktopBatchAsync(plans[0].Command, plans[1].Command, RefreshOpenClaw, RefreshNodeModules,
+                    _runLog, token, () => Status = "正在并行打包 x64 和 arm64",
+                    (arch, code) => Finish(arch == "x64" ? X64 : Arm64, plans[arch == "x64" ? 0 : 1], code));
+            }
+            else
+            {
+                var plan = plans[0];
+                var command = plan.Command;
+                Status = $"正在打包 {SelectedArchitecture}";
+                var code = await _runner.RunProcessAsync(command.Executable, ["-NonInteractive", .. command.Arguments],
+                    command.Directory, _runLog, token, environment: new Dictionary<string, string?>
+                    {
+                        ["CLIENT_PUBLISH_SOURCE_DIRECTORY"] = source
+                    }, logPrefix: SelectedArchitecture);
+                Finish(targets[0], plan, code);
+            }
+            Status = targets.All(t => t.Failed) ? "打包失败，请查看错误日志。" :
+                targets.Any(t => t.Failed) ? "部分任务失败，可单独重试。" : "已完成 · " + string.Join("  ", targets.Select(t => $"{t.Architecture} {t.Stage}"));
         }
-        catch (OperationCanceledException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or
+            InvalidOperationException or ArgumentException or Win32Exception or NotSupportedException or OperationCanceledException)
         {
-            Status = "已取消；脚本可能已修改发布目录，请检查后再重试";
-            AppendLog(Status);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or
-            InvalidOperationException or ArgumentException or Win32Exception or NotSupportedException)
-        {
-            Status = "任务未完成";
-            AppendLog($"错误：{ex.Message}");
+            Status = ex is OperationCanceledException ? "任务已取消，请检查发布目录。" : "任务未完成 · " + ex.Message;
+            foreach (var target in targets.Where(t => t.Busy))
+            {
+                target.Busy = false;
+                target.Failed = true;
+                target.Stage = ex is OperationCanceledException ? "已取消" : "未完成 · " + target.Stage;
+            }
         }
         finally
         {
+            _watch.Stop();
+            _timer.Stop();
             _cancellation?.Dispose();
             _cancellation = null;
+            AppendLog($"{Status} · 耗时 {_watch.Elapsed:hh\\:mm\\:ss}");
+            UpdateDisplay(true);
+            _runLog.Dispose();
+            if (_runLog.Warning is { } warning) Status += " · " + warning;
             IsRunning = false;
+            CanRetry = X64.Failed || Arm64.Failed;
+            UpdateCache();
         }
-    }
-
-    private async Task<int> RunPluginCommandAsync(PluginCommand command, IProgress<string> output, CancellationToken cancellationToken)
-    {
-        if (command.ScriptPath is null)
-            return await _runner.RunProcessAsync(command.Executable, command.Arguments, command.Directory,
-                output, cancellationToken, interactive: true);
-
-        var sourceDirectory = command.SourceDirectory ?? SourceDirectory;
-        var arguments = command.Arguments;
-        return await _runner.RunProcessAsync(command.Executable, arguments, command.Directory,
-            output, cancellationToken, interactive: true,
-            environment: new Dictionary<string, string?>
-            {
-                ["CLIENT_PUBLISH_SOURCE_DIRECTORY"] = sourceDirectory
-            });
     }
 
     [RelayCommand]
     private void Cancel() => _cancellation?.Cancel();
 
-    [RelayCommand]
-    private async Task SendScriptInputAsync()
-    {
-        if (!IsScriptInputAvailable) return;
-        var input = ScriptInput;
-        ScriptInput = "";
-        try { await _runner.SendInputAsync(input); }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException)
-        {
-            Status = string.Format(ChatText.ScriptInputError, ex.Message);
-        }
-    }
     public async Task CloseAsync()
     {
         _cancellation?.Cancel();
@@ -326,15 +379,5 @@ public partial class MainViewModel : ViewModelBase
         return version;
     }
 
-    private void AppendLog(string line)
-    {
-        AppendOutput(line + Environment.NewLine);
-    }
-
-    private void AppendOutput(string text)
-    {
-        const int maxLength = 100_000;
-        var updated = Log + text;
-        Log = updated.Length <= maxLength ? updated : updated[^maxLength..];
-    }
+    private void AppendLog(string line) => _runLog?.Report(line);
 }
