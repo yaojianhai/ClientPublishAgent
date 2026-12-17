@@ -1,4 +1,4 @@
-param(
+﻿param(
 	[Parameter(Mandatory)][string]$SourceDirectory,
 	[Parameter(Mandatory)][string]$ArtifactDirectory,
 	[ValidateSet('true','false')][string]$RefreshOpenClaw = 'false',
@@ -6,6 +6,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# 共享准备在独立进程中执行，尚未加载 Windows 发布配置。
+if ([Console]::IsOutputRedirected -and [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+	$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+}
 . (Join-Path $PSScriptRoot 'publish-root-config.ps1')
 . (Join-Path $PSScriptRoot 'publish-openclaw.ps1')
 Sync-DesktopSource -SourceDirectory $SourceDirectory

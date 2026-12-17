@@ -1,4 +1,4 @@
-function Backup-StagingRelease {
+﻿function Backup-StagingRelease {
 	param(
 		[Parameter(Mandatory)][string]$StagingDirectory,
 		[Parameter(Mandatory)][string]$Version

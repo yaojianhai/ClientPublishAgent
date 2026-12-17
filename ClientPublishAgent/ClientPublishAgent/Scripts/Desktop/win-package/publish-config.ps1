@@ -1,3 +1,9 @@
+﻿# 无窗口的 PowerShell 可能默认使用系统 OEM 代码页。与打包工具的 UTF-8 日志读取端保持一致。
+if ([Console]::IsOutputRedirected -and [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+	$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+	$env:DOTNET_CLI_FORCE_UTF8_ENCODING = '1'
+}
+
 function Get-WindowsPublishRootDirectory {
 	param([ValidateSet('win-x64','win-arm64')][string]$RuntimeIdentifier = 'win-x64')
 	$configPath = Join-Path $PSScriptRoot "publish-config.json"

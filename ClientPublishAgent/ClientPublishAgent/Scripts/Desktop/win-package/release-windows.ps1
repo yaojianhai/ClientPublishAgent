@@ -1,4 +1,4 @@
-function Get-WindowsRetryFingerprint($Options, $Source, $Stage) {
+﻿function Get-WindowsRetryFingerprint($Options, $Source, $Stage) {
 	if (-not $Source -or -not [IO.File]::Exists((Join-Path $Stage 'WarrenqF1.Desktop.exe'))) { return }
 	$commit = & git -C $Source rev-parse HEAD
 	if ($LASTEXITCODE -ne 0) { return }

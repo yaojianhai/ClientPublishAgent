@@ -558,7 +558,7 @@ finally
         foreach (var file in new[] { "publish-openclaw.ps1", "prepare-desktop-batch.ps1", "win-package/publish-upgrade-package-win-x64.ps1" })
             File.Copy(Path.Combine(originals, file), Path.Combine(scripts, file));
         await File.WriteAllTextAsync(Path.Combine(win, "publish-config.json"), JsonSerializer.Serialize(new { RootDirectory = output }), token);
-        await File.WriteAllTextAsync(Path.Combine(win, "publish-config.ps1"), "", token);
+        File.Copy(Path.Combine(originals, "win-package", "publish-config.ps1"), Path.Combine(win, "publish-config.ps1"));
         await File.WriteAllTextAsync(Path.Combine(win, "release-windows.ps1"), "function Assert-WindowsRelease {}", token);
         await File.WriteAllTextAsync(Path.Combine(scripts, "backup-staging-release.ps1"), "function Backup-StagingRelease {}", token);
         await File.WriteAllTextAsync(Path.Combine(scripts, "publish-root-config.ps1"), """
@@ -629,7 +629,37 @@ finally
         var runner = new PowerShellTaskRunner();
         var log = new CollectingProgress();
         var runs = Path.Combine(source, "runs");
+        if (OperatingSystem.IsWindows())
+        {
+            var probe = Path.Combine(win, "日志测试.ps1");
+            await File.WriteAllTextAsync(probe, """
+                param($SourceDirectory)
+                [Console]::OutputEncoding = [Text.Encoding]::GetEncoding(936)
+                . (Join-Path $PSScriptRoot 'publish-config.ps1')
+                Write-Host '[阶段] 准备共享依赖'
+                Write-Output "输出目录：$SourceDirectory"
+                [Console]::Error.WriteLine('错误：下载失败')
+                throw '打包异常'
+                """, new UTF8Encoding(true), token);
+            var legacy = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
+            foreach (var executable in new[] { shell, legacy }.Distinct(StringComparer.OrdinalIgnoreCase).Where(File.Exists))
+            {
+                using var record = new PackagingRunLog(root, Path.GetFileNameWithoutExtension(executable));
+                var code = await runner.RunProcessAsync(executable,
+                    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", probe, "-SourceDirectory", @"D:\安装 目录\发布"],
+                    win, record, token, logPrefix: "x64");
+                var ui = record.Snapshot("全部日志")!;
+                record.Dispose();
+                Check(code != 0 && record.Stage("x64") == "准备共享依赖" && ui.Contains(@"输出目录：D:\安装 目录\发布") &&
+                    ui.Contains("错误：下载失败") && ui.Contains("打包异常") && !ui.Contains('\uFFFD') &&
+                    File.ReadAllText(record.FilePath, new UTF8Encoding(false, true)) == ui + Environment.NewLine,
+                    $"Windows script output, errors and saved UTF-8 log match for {executable}: {ui}");
+            }
+        }
         var result = await runner.RunDesktopBatchAsync(x64, arm64, false, false, log, token);
+        Check(log.Text.Contains("[共享] [阶段] 准备共享依赖") && log.Text.Contains("[x64] [阶段] 检查版本和发布目录") &&
+            log.Text.Contains("[arm64] [阶段] 检查版本和发布目录") && !log.Text.Contains('\uFFFD'),
+            "shared preparation and both architecture logs preserve Chinese: " + log.Text);
         Check(result == (0, 0) && File.ReadAllLines(runs).SequenceEqual(["pull", "openclaw-release.tgz", "node_modules.7z"]),
             "one pull and two shared downloads, concurrent architecture workers: " + log.Text);
         string Read(string file) => File.ReadAllText(Path.Combine(source, file)).Trim();

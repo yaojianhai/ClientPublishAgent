@@ -1,4 +1,4 @@
-function Sync-DesktopSource {
+﻿function Sync-DesktopSource {
 	param([Parameter(Mandatory)][string]$SourceDirectory)
 	if (-not (Test-Path -LiteralPath $SourceDirectory -PathType Container)) {
 		throw "源码目录不存在，无法拉取最新代码：$SourceDirectory"

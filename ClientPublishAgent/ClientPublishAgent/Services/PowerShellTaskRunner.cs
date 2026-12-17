@@ -207,19 +207,23 @@ public sealed class PowerShellTaskRunner
 		};
 		if (environment is not null)
 			foreach (var entry in environment) startInfo.Environment[entry.Key] = entry.Value;
-		if (Path.GetFileNameWithoutExtension(executable).Equals("pwsh", StringComparison.OrdinalIgnoreCase))
+		var shell = Path.GetFileNameWithoutExtension(executable);
+		var legacyPowerShell = shell.Equals("powershell", StringComparison.OrdinalIgnoreCase);
+		var isPowerShell = legacyPowerShell || shell.Equals("pwsh", StringComparison.OrdinalIgnoreCase);
+		// 手工打包和共享准备脚本通过 -File 输出 UTF-8。交互式 Windows PowerShell 的 CLIXML 仍使用 OEM 编码。
+		if (isPowerShell && (!legacyPowerShell || interactive || logPrefix is not null))
 		{
 			startInfo.StandardOutputEncoding = Encoding.UTF8;
 			startInfo.StandardErrorEncoding = Encoding.UTF8;
 		}
-		if (interactive && (Path.GetFileNameWithoutExtension(executable).Equals("powershell", StringComparison.OrdinalIgnoreCase) ||
-			Path.GetFileNameWithoutExtension(executable).Equals("pwsh", StringComparison.OrdinalIgnoreCase)))
+		if (interactive && isPowerShell)
 		{
-			Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 			startInfo.StandardInputEncoding = new UTF8Encoding(false);
-			startInfo.StandardOutputEncoding = Encoding.UTF8;
-			startInfo.StandardErrorEncoding = Path.GetFileNameWithoutExtension(executable).Equals("powershell", StringComparison.OrdinalIgnoreCase)
-				? Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage) : Encoding.UTF8;
+			if (legacyPowerShell)
+			{
+				Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+				startInfo.StandardErrorEncoding = Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage);
+			}
 		}
 		foreach (var argument in arguments)
 		{
@@ -237,8 +241,6 @@ public sealed class PowerShellTaskRunner
 			else process.StandardInput.Close();
 			var stdout = inputMarker is null ? ReadOutputAsync(process.StandardOutput, output, logPrefix) :
 				ReadInteractiveOutputAsync(process.StandardOutput, output, inputMarker);
-			var isPowerShell = Path.GetFileNameWithoutExtension(executable).Equals("powershell", StringComparison.OrdinalIgnoreCase) ||
-				Path.GetFileNameWithoutExtension(executable).Equals("pwsh", StringComparison.OrdinalIgnoreCase);
 			var stderr = interactive && isPowerShell
 				? ReadPowerShellErrorAsync(process.StandardError, errorOutput ?? output)
 				: ReadOutputAsync(process.StandardError, errorOutput ?? output, logPrefix);

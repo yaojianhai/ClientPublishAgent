@@ -1,4 +1,4 @@
-function Copy-OfficeDependency {
+﻿function Copy-OfficeDependency {
 	param(
 		[Parameter(Mandatory)]
 		[string]$RepositoryDirectory,
