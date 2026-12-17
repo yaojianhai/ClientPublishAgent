@@ -22,6 +22,10 @@ public partial class ManualPackageTarget(string architecture) : ViewModelBase
     public string Architecture { get; } = architecture;
     [ObservableProperty] public partial string Stage { get; set; } = "等待开始";
     [ObservableProperty] public partial bool Busy { get; set; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ProgressLabel))]
+    public partial double Progress { get; set; }
+    public string ProgressLabel => Progress >= 100 ? "100%" : Progress == 0 ? "0%" : $"约 {Progress:0.#}%";
     [ObservableProperty] public partial bool Failed { get; set; }
     [ObservableProperty] public partial string OutputPath { get; set; } = "";
     [ObservableProperty] public partial bool Selected { get; set; }
@@ -213,7 +217,14 @@ public partial class MainViewModel : ViewModelBase
         if (_runLog.Snapshot(LogFilter, force) is { } text) Log = text;
         Elapsed = _watch.Elapsed.ToString(_watch.Elapsed.TotalHours >= 1 ? @"hh\:mm\:ss" : @"mm\:ss");
         foreach (var target in new[] { X64, Arm64 })
-            if (target.Busy && _runLog.Stage(target.Architecture) is { } stage) target.Stage = stage;
+            if (target.Busy) UpdateTarget(target);
+    }
+
+    private void UpdateTarget(ManualPackageTarget target)
+    {
+        if (_runLog is null) return;
+        if (_runLog.Stage(target.Architecture) is { } stage) target.Stage = stage;
+        target.Progress = _runLog.Estimate(target.Architecture);
     }
 
     private void UpdateCache()
@@ -251,11 +262,14 @@ public partial class MainViewModel : ViewModelBase
 
     private void Finish(ManualPackageTarget target, DesktopReleasePlan plan, int code)
     {
+        UpdateTarget(target);
         target.Busy = false;
         try
         {
             if (code != 0) throw new InvalidOperationException($"脚本退出代码 {code}");
             var details = plan.Verify(_runLog!);
+            target.Progress = 100;
+            _runLog!.SaveVerified(target.Architecture);
             target.Stage = $"{plan.Next} · {details} · {_watch.Elapsed:mm\\:ss}";
             target.Failed = false;
             if (plan.Type != "installer" && (plan.Current != plan.Next || !plan.SignedMac))
@@ -290,6 +304,7 @@ public partial class MainViewModel : ViewModelBase
         _timer.Start();
         foreach (var target in targets)
         {
+            target.Progress = 0;
             target.Failed = false;
             target.Busy = true;
             target.Stage = "检查打包配置";
@@ -310,7 +325,16 @@ public partial class MainViewModel : ViewModelBase
                     if (!File.Exists(Path.Combine(source, project))) throw new FileNotFoundException("未找到项目：" + project);
             }
             var plans = targets.Select(t => PrepareTarget(t, source)).ToArray();
-            foreach (var plan in plans) AppendLog($"[{plan.Runtime.Split('-')[1]}] 输出目录：{plan.Command.OutputRoot}");
+            var cache = TaskCatalog.GetDesktopArtifactDirectory(plans[0].Command.OutputRoot);
+            var downloadOpenClaw = RefreshOpenClaw || !File.Exists(Path.Combine(cache, "openclaw-release.tgz"));
+            var downloadModules = RefreshNodeModules || !File.Exists(Path.Combine(cache, "node_modules.7z"));
+            var prepared = File.Exists(Path.Combine(cache, "prepared", "cache.json"));
+            foreach (var (target, plan) in targets.Zip(plans))
+            {
+                _runLog.Track(target.Architecture, new PackagingProgress(plan, PublishAot, IsBatch, _resume,
+                    downloadOpenClaw, downloadModules, prepared, LogFolder));
+                AppendLog($"[{target.Architecture}] 输出目录：{plan.Command.OutputRoot}");
+            }
             if (IsBatch)
             {
                 Status = "正在准备共享源码及依赖";
@@ -339,9 +363,10 @@ public partial class MainViewModel : ViewModelBase
             Status = ex is OperationCanceledException ? "任务已取消，请检查发布目录。" : "任务未完成 · " + ex.Message;
             foreach (var target in targets.Where(t => t.Busy))
             {
+                UpdateTarget(target);
                 target.Busy = false;
                 target.Failed = true;
-                target.Stage = ex is OperationCanceledException ? "已取消" : "未完成 · " + target.Stage;
+                target.Stage = (ex is OperationCanceledException ? "已取消 · " : "未完成 · ") + target.Stage;
             }
         }
         finally

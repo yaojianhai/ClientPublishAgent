@@ -11,6 +11,7 @@
 		throw "未找到待备份的暂存发布目录：$StagingDirectory"
 	}
 
+	Write-Host '[阶段] 校验并备份'
 	$backupDirectory = Join-Path (Split-Path -Parent $StagingDirectory) "back_$Version"
 	if (Test-Path -LiteralPath $backupDirectory) {
 		throw "备份目录已存在，未覆盖：$backupDirectory"

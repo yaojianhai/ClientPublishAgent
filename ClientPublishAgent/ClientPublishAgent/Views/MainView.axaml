@@ -60,19 +60,25 @@
                     <TextBlock Grid.Column="1" Text="{Binding Elapsed}" VerticalAlignment="Center" />
                 </Grid>
                 <Border Grid.Row="1" Padding="12,8" CornerRadius="6" Background="#0F168594" IsVisible="{Binding X64.Selected}">
-                    <Grid ColumnDefinitions="64,*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="6">
+                    <Grid ColumnDefinitions="56,*,Auto,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="6">
                         <TextBlock Text="x64" FontWeight="SemiBold" VerticalAlignment="Center" />
                         <TextBlock Grid.Column="1" Text="{Binding X64.Stage}" TextWrapping="Wrap" VerticalAlignment="Center" />
-                        <Button Grid.Column="2" Content="打开目录" Padding="8,4" Tag="{Binding X64.OutputPath}" Click="OpenPath" />
-                        <ProgressBar Grid.Row="1" Grid.ColumnSpan="3" IsVisible="{Binding X64.Busy}" IsIndeterminate="True" Height="3" Margin="0,6,0,0" />
+                        <TextBlock Grid.Column="2" Text="{Binding X64.ProgressLabel}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="6,0"
+                                   ToolTip.Tip="根据实际阶段和本机历史耗时估算，产物校验通过后显示 100%。" />
+                        <Button Grid.Column="3" Content="打开目录" Padding="8,4" Tag="{Binding X64.OutputPath}" Click="OpenPath" />
+                        <ProgressBar x:Name="X64Progress" Grid.Row="1" Grid.ColumnSpan="4" Value="{Binding X64.Progress, Mode=OneWay}"
+                                     Maximum="100" Height="6" Margin="0,6,0,0" CornerRadius="3" />
                     </Grid>
                 </Border>
                 <Border Grid.Row="2" Padding="12,8" CornerRadius="6" Background="#0F168594" IsVisible="{Binding Arm64.Selected}">
-                    <Grid ColumnDefinitions="64,*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="6">
+                    <Grid ColumnDefinitions="56,*,Auto,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="6">
                         <TextBlock Text="arm64" FontWeight="SemiBold" VerticalAlignment="Center" />
                         <TextBlock Grid.Column="1" Text="{Binding Arm64.Stage}" TextWrapping="Wrap" VerticalAlignment="Center" />
-                        <Button Grid.Column="2" Content="打开目录" Padding="8,4" Tag="{Binding Arm64.OutputPath}" Click="OpenPath" />
-                        <ProgressBar Grid.Row="1" Grid.ColumnSpan="3" IsVisible="{Binding Arm64.Busy}" IsIndeterminate="True" Height="3" Margin="0,6,0,0" />
+                        <TextBlock Grid.Column="2" Text="{Binding Arm64.ProgressLabel}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="6,0"
+                                   ToolTip.Tip="根据实际阶段和本机历史耗时估算，产物校验通过后显示 100%。" />
+                        <Button Grid.Column="3" Content="打开目录" Padding="8,4" Tag="{Binding Arm64.OutputPath}" Click="OpenPath" />
+                        <ProgressBar x:Name="Arm64Progress" Grid.Row="1" Grid.ColumnSpan="4" Value="{Binding Arm64.Progress, Mode=OneWay}"
+                                     Maximum="100" Height="6" Margin="0,6,0,0" CornerRadius="3" />
                     </Grid>
                 </Border>
                 <Grid Grid.Row="3" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">

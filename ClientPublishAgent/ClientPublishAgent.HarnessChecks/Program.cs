@@ -405,6 +405,20 @@ finally
                             Check(manualModel.X64.CurrentVersion == "2.3.4", "arm64 edits preserve x64 versions");
                             Check(openClaw.IsEffectivelyVisible && nodeModules.IsEffectivelyVisible && openClaw.IsChecked == true,
                                 "dual selection preserves dependency choices");
+                            manualModel.X64.Stage = "生成安装包";
+                            manualModel.Arm64.Stage = "编译升级程序";
+                            manualModel.X64.Progress = 64.2;
+                            manualModel.Arm64.Progress = 28.5;
+                            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                            var xBar = manual.FindControl<ProgressBar>("X64Progress")!;
+                            var armBar = manual.FindControl<ProgressBar>("Arm64Progress")!;
+                            Check(xBar.IsEffectivelyVisible && armBar.IsEffectivelyVisible &&
+                                !xBar.IsIndeterminate && !armBar.IsIndeterminate && xBar.Value == 64.2 && armBar.Value == 28.5 &&
+                                manual.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == manualModel.X64.ProgressLabel),
+                                "both architectures show independent determinate bars and estimated percentages");
+                            manualModel.X64.Progress = 100;
+                            Check(xBar.Value == 100 && manualModel.X64.ProgressLabel == "100%" && armBar.Value == 28.5,
+                                "a completed target does not finish the other progress bar");
                             Check(manual.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "打开缓存目录") && b.IsEffectivelyVisible) &&
                                 manual.GetVisualDescendants().OfType<Button>().Count(b => Equals(b.Content, "打开目录") && b.IsEffectivelyVisible) == 2,
                                 "shared cache and two output paths are accessible");
@@ -531,6 +545,61 @@ finally
         finally { await viewModel.CloseAsync(); }
     }
 
+    static void CheckPackagingProgress(DesktopReleasePlan first, string root)
+    {
+        var directory = Directory.CreateDirectory(Path.Combine(root, "timings")).FullName;
+        var upgrade = first with { HasBaseline = true };
+        var full = upgrade with { Type = "upgrade-installer" };
+        PackagingProgress Create(DesktopReleasePlan plan, bool batch = false, bool resume = false) =>
+            new(plan, true, batch, resume, false, false, true, directory);
+        static TimeSpan At(int seconds) => TimeSpan.FromSeconds(seconds);
+        var baseline = Create(first);
+        var patch = Create(upgrade);
+        var both = Create(full);
+        foreach (var progress in new[] { baseline, patch, both })
+            progress.Advance("编译主程序", At(10));
+        Check(baseline.Estimate(At(100)) > patch.Estimate(At(100)) && patch.Estimate(At(100)) > both.Estimate(At(100)),
+            "baseline, upgrade and combined release exclude skipped work");
+        var start = both.Estimate(At(10));
+        var middle = both.Estimate(At(100));
+        both.Advance("编译主程序", At(100));
+        both.Advance("拉取源码", At(101));
+        var overtime = both.Estimate(At(9999));
+        both.Advance("编译升级程序", At(9999));
+        Check(start < middle && middle < overtime && both.Estimate(At(9999)) >= overtime && overtime < 50,
+            "slow stages, duplicate and stale logs cannot consume later work or regress progress");
+        both.Advance("校验并备份", At(10000));
+        Check(both.Estimate(At(20000)) == 99 && !Directory.EnumerateFiles(directory).Any(),
+            "even a long wait cannot indicate success or train timings before verification");
+        var retry = Create(full, resume: true);
+        retry.Advance("校验上次编译结果", At(1));
+        retry.Advance("生成安装包", At(4));
+        Check(retry.Estimate(At(4)) > middle && retry.Estimate(At(4)) < 99, "retry advances past reused builds");
+        var mac = Create(upgrade with { Runtime = "osx-arm64", SignedMac = true }, resume: true);
+        mac.Advance("等待 DMG 公证", At(1));
+        Check(mac.Estimate(At(1)) < 5 && mac.Estimate(At(10000)) < 90, "notary resume omits compilation and reserves upgrade work");
+        using var log = new PackagingRunLog(root, "timed");
+        log.Track("x64", Create(full, batch: true));
+        log.Track("arm64", Create(full with { Runtime = "win-arm64" }, batch: true));
+        log.Report("[共享] [阶段] 准备共享依赖");
+        Check(log.Estimate("x64") > 0 && log.Estimate("arm64") > 0, "shared markers advance both architectures");
+        log.Report("[x64] [阶段] 生成安装包");
+        Check(log.Estimate("x64") > log.Estimate("arm64"), "architecture markers advance only their own bar");
+        var training = Create(full);
+        training.Advance("编译主程序", At(1));
+        training.Advance("编译升级程序", At(601));
+        training.SaveVerified(At(671));
+        double AtUpdater(bool batch)
+        {
+            var progress = Create(full, batch);
+            progress.Advance("编译升级程序", At(10));
+            return progress.Estimate(At(10));
+        }
+        Check(AtUpdater(false) > AtUpdater(true), "verified stage timings are reused only for matching runs");
+        File.WriteAllText(Directory.GetFiles(directory, "*.json").Single(), "{bad data");
+        Check(AtUpdater(false) < 25, "damaged timing cache falls back to default weights");
+    }
+
     static async Task CheckManualBatchAsync(string root, CancellationToken token)
     {
         using (var buffered = new PackagingRunLog(root, "checks"))
@@ -611,6 +680,7 @@ finally
         var x64 = Make("win-x64", "1.0.1");
         var arm64 = Make("win-arm64", "1.0.2");
         var firstPlan = DesktopReleasePlan.Create(x64, "win-x64", "1.0.1", "1.0.3", "upgrade", false);
+        CheckPackagingProgress(firstPlan, root);
         try { firstPlan.Verify(new CollectingProgress()); throw new Exception("missing baseline was accepted"); }
         catch (InvalidDataException) { }
         var history = Directory.CreateDirectory(Path.Combine(output, "OutputPatchPackage"));

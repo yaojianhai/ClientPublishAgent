@@ -220,9 +220,11 @@ function Sync-OpenClawArchives {
 		$curlNames = if ([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Windows)) { "curl.exe", "curl" } else { "curl" }
 		$curlExecutable = Get-OpenClawExecutable -Names $curlNames -DisplayName "curl"
 		if ($downloadOpenClawPackage) {
+			Write-Host '[阶段] 下载 OpenClaw'
 			Download-OpenClawArtifact -Url $openClawPackageUrl -DestinationPath $openClawArchivePath -ApiToken $apiToken -CurlExecutable $curlExecutable
 		}
 		if ($downloadNodeModulesPackage) {
+			Write-Host '[阶段] 下载 node_modules'
 			Download-OpenClawArtifact -Url $nodeModulesPackageUrl -DestinationPath $nodeModulesArchivePath -ApiToken $apiToken -CurlExecutable $curlExecutable
 		}
 	}
@@ -408,6 +410,7 @@ function Install-OpenClawRuntime {
 		}
 	}
 	$sevenZipExecutable = Get-OpenClaw7ZipExecutable -RuntimeIdentifier $compressionRuntimeIdentifier
+	Write-Host '[阶段] 部署 OpenClaw 和 Node'
 	Copy-PreparedOpenClaw $artifactDirectory $sevenZipExecutable $AiServiceDirectory
 	$engineDirectory = Split-Path -Path $AiServiceDirectory -Parent
 	$sevenZipTargetPath = Join-Path $engineDirectory $(if ($RuntimeIdentifier -like "win-*") { "7za.exe" } else { "7zz" })

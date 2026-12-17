@@ -323,6 +323,7 @@ if (-not $IsMacOS) {
 
 if ($ResumeDmgNotarization) {
 	foreach ($command in 'codesign', 'xcrun', 'ln') { Test-RequiredCommand -Name $command }
+	Write-Host '[阶段] 等待 DMG 公证'
 	Complete-MacDmgNotarization -CheckpointPath $ResumeDmgNotarization -OutputDirectory $OutputDirectory -RetrySubmission:$RetryDmgSubmission
 	return
 }
@@ -512,6 +513,7 @@ try {
 	Invoke-NativeCommand -Name "xattr" -Arguments @("-cr", $appBundle)
 
 	if ($hasSigningIdentity) {
+		Write-Host '[阶段] 签名 macOS 应用'
 		Write-Host "使用 Developer ID 身份签名 macOS 应用：$SigningIdentity"
 		Sign-OwnMacCode -MacOsDirectory $macOsDirectory -AppBundle $appBundle -Identity $SigningIdentity -Architecture $expectedArchitecture
 		Invoke-NativeCommand -Name "codesign" -Arguments @("--verify", "--deep", "--strict", $appBundle)
@@ -529,6 +531,7 @@ try {
 	Copy-Item -LiteralPath $iconFile -Destination (Join-Path $dmgContentsDirectory ".VolumeIcon.icns") -Force
 	Copy-Item -LiteralPath $finderBackground -Destination (Join-Path $dmgContentsDirectory ".background.png")
 
+	Write-Host '[阶段] 创建 DMG'
 	Invoke-NativeCommand -Name "hdiutil" -Arguments @("create", "-volname", "安装 $applicationName", "-srcfolder", $dmgContentsDirectory, "-ov", "-format", "UDRW", $writableDmgFile)
 	New-Item -ItemType Directory -Path $mountPoint -Force | Out-Null
 	try {

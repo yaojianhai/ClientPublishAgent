@@ -11,6 +11,7 @@
 )
 
 $ErrorActionPreference = "Stop"
+Write-Host '[阶段] 生成安装包'
 . (Join-Path $PSScriptRoot "linux-common.ps1")
 . (Join-Path (Split-Path -Parent $PSScriptRoot) "publish-root-config.ps1")
 $RuntimeIdentifier = Get-LinuxRuntimeIdentifier -RuntimeIdentifier $RuntimeIdentifier

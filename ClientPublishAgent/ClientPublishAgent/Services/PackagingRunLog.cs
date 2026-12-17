@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -19,6 +20,8 @@ public sealed class PackagingRunLog : IProgress<string>, IDisposable
     private readonly object _gate = new();
     private readonly Queue<(string Line, string Target, bool Error)> _tail = new();
     private readonly Dictionary<string, string> _stages = new();
+    private readonly Dictionary<string, PackagingProgress> _progress = new();
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
     private StreamWriter? _writer;
     private int _length;
     private bool _changed;
@@ -47,7 +50,12 @@ public sealed class PackagingRunLog : IProgress<string>, IDisposable
                 var target = line.StartsWith("[x64] ") ? "x64" : line.StartsWith("[arm64] ") ? "arm64" : "共享";
                 var value = line.StartsWith($"[{target}] ") ? line[(target.Length + 3)..] : line;
                 if (value.StartsWith("[阶段] ", StringComparison.Ordinal) || value.StartsWith("[结果] ", StringComparison.Ordinal))
+                {
                     _stages[target] = value[5..];
+                    var now = _clock.Elapsed;
+                    foreach (var (arch, progress) in _progress)
+                        if (target == "共享" || target == arch) progress.Advance(_stages[target], now);
+                }
                 var entry = $"{DateTime.Now:HH:mm:ss}  {line}";
                 try { _writer?.WriteLine(entry); }
                 catch (IOException e) { Warning = "日志写入失败：" + e.Message; CloseFile(); }
@@ -58,6 +66,23 @@ public sealed class PackagingRunLog : IProgress<string>, IDisposable
                 _changed = true;
             }
         }
+    }
+
+    public void Track(string target, PackagingProgress progress)
+    {
+        lock (_gate) _progress[target] = progress;
+    }
+
+    public double Estimate(string target)
+    {
+        lock (_gate) return _progress.GetValueOrDefault(target)?.Estimate(_clock.Elapsed) ?? 0;
+    }
+
+    public void SaveVerified(string target)
+    {
+        PackagingProgress? progress;
+        lock (_gate) _progress.Remove(target, out progress);
+        progress?.SaveVerified(_clock.Elapsed);
     }
 
     public string? Stage(string target)

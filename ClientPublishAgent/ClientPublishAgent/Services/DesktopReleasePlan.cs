@@ -11,7 +11,7 @@ public sealed record DesktopReleasePlan(PluginCommand Command, string Runtime, s
 {
     private string Root => Command.OutputRoot;
     private string Patches => Path.Combine(Root, "OutputPatchPackage");
-    private bool HasUpdate => Type != "installer" && Current != Next && (SignedMac || HasBaseline);
+    public bool HasUpdate => Type != "installer" && Current != Next && (SignedMac || HasBaseline);
 
     public static DesktopReleasePlan Create(PluginCommand command, string runtime, string current, string next,
         string type, bool signedMac)

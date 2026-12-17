@@ -92,6 +92,7 @@ if (-not [string]::IsNullOrWhiteSpace($SigningIdentity)) {
 					-OutputDirectory $packageOutput -SigningIdentity $SigningIdentity -NotaryKeychainProfile $NotaryKeychainProfile -BundleIdentifier $BundleIdentifier
 			}
 			if ($shouldGenerateUpgradePackage) {
+				Write-Host '[阶段] 生成 macOS 升级包'
 				$dmgFile = Join-Path $packageOutput "WarrenqF1-$NextVersion-$RuntimeIdentifier.dmg"
 				New-Item -ItemType Directory -Path $patchOutputDirectory -Force | Out-Null
 				$packageName = "app_v${CurrentVersion}_to_v${NextVersion}.dmg"
@@ -206,6 +207,7 @@ if ($oldReleaseHasContent) {
 	if ($LASTEXITCODE -ne 0 -or $architectures -notcontains $machineArchitecture) { throw "差分工具不支持当前系统处理器架构 $machineArchitecture：$patchTool（当前：$($architectures -join ', ')）" }
 	& chmod +x $patchTool
 	if ($LASTEXITCODE -ne 0) { throw "无法设置 macOS 差分工具执行权限：$patchTool" }
+	Write-Host '[阶段] 生成差分包'
 	Invoke-DesktopDeltaPackage -Tool $patchTool -OldDirectory $oldDirectory -StagingDirectory $stagingDirectory `
 		-OutputDirectory $patchOutputDirectory -OssHost $OssHost -CurrentVersion $CurrentVersion -NextVersion $NextVersion
 } else { Write-Host "OldRelease 不存在或为空，首次发布跳过差分包生成。" }

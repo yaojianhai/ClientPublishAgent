@@ -75,6 +75,7 @@ $patchDirectoryCreated = $false
 try {
 	if ($shouldGenerateUpgradePackage -and $oldReleaseHasContent) {
 		$preparedPatchDirectory = Join-Path $RootDirectory (".patch-" + [guid]::NewGuid().ToString("N"))
+		Write-Host '[阶段] 生成差分包'
 		& $PatchToolPath `
 			--old-dir $oldDirectory `
 			--new-dir $stagingDirectory `
