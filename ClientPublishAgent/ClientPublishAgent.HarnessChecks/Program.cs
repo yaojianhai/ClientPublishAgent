@@ -941,7 +941,7 @@ finally
         Check(approval.Details.Contains("当前版本：1.0.0") && approval.Details.Contains("下次版本：1.0.1") &&
             approval.Details.Contains("OpenClaw：使用缓存") && approval.Details.Contains("node_modules：使用缓存") &&
             approval.Details.Contains("Native AOT：关闭") && approval.Details.Contains("https://example.test/updates/win-x64") &&
-            approval.Details.Contains("Release_local/WarrenqF1/") && approval.Details.Contains(sharedCache),
+            approval.Details.Contains("https://repo.gildata.com:443/artifactory/Release_local/WarrenqF1/Updates/") && approval.Details.Contains(sharedCache),
             "skill shows the upload destination, shared configuration, initial versions and cached artifacts by default");
         Check(!File.Exists(resultFile), "skill does not execute before approval");
         Check(model.Requests.Last().Contains("publish_latest_desktop_packages"), "built-in skill is exposed to the model");

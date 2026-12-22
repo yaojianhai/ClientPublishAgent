@@ -44,7 +44,7 @@
                     <TextBlock Text="发布类型" FontWeight="SemiBold" />
                     <ComboBox ItemsSource="{Binding ReleaseTypes}" SelectedItem="{Binding SelectedReleaseType}" HorizontalAlignment="Stretch" />
                     <TextBlock Text="生成升级包后自动压缩并上传至 Artifactory。" FontSize="13" Opacity="0.8"
-                               ToolTip.Tip="Release_local/WarrenqF1/ · 使用 ARTIFACTORY_API_TOKEN。首次建立基线和仅生成安装包时跳过。" />
+                               ToolTip.Tip="Release_local/WarrenqF1/Updates/ · 使用 ARTIFACTORY_API_TOKEN。首次建立基线和仅生成安装包时跳过。" />
                     <CheckBox IsChecked="{Binding PublishAot}" Content="使用 Native AOT 发布（默认开启）" />
                     <TextBlock Text="Developer ID Application 签名身份（必填）" FontWeight="SemiBold" IsVisible="{Binding IsMacOSSelected}" />
                     <TextBox Text="{Binding SigningIdentity}" PlaceholderText="Developer ID Application: 团队名称 (TEAMID)" IsVisible="{Binding IsMacOSSelected}" />

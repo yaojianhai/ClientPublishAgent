@@ -96,7 +96,7 @@ function New-UpgradeArchive($Destination) {
 
 function Send-UpgradeArchive($Path, $Hash) {
 	Write-Host '[阶段] 上传升级包'
-	$url = 'https://repo.gildata.com/artifactory/Release_local/WarrenqF1/' + [IO.Path]::GetFileName($Path)
+	$url = 'https://repo.gildata.com:443/artifactory/Release_local/WarrenqF1/Updates/' + [IO.Path]::GetFileName($Path)
 	$token = Get-OpenClawApiToken
 	$handler = [Net.Http.HttpClientHandler]::new()
 	$handler.AllowAutoRedirect = $false
@@ -150,7 +150,7 @@ function Send-UpgradeArchive($Path, $Hash) {
 					return
 				}
 				if ($status -notin 408,429,500,502,503,504) {
-					throw "Artifactory 上传失败 HTTP $status，请检查 Release_local 写入权限和同名制品。"
+					throw "Artifactory 上传失败 HTTP $status，请检查 Release_local/WarrenqF1/Updates/ 写入权限和同名制品。"
 				}
 			} catch [Net.Http.HttpRequestException], [OperationCanceledException] {
 				$status = '网络异常或超时'

@@ -101,14 +101,14 @@ public partial class MainView : UserControl
                 new TextBlock
                 {
                     Text = upload is not null
-                        ? $"将 {viewModel.SelectedSystem} {upload.Architecture} 待上传的升级包补传到 Artifactory 的 Release_local/WarrenqF1/，无需重新编译或公证。是否继续？"
+                        ? $"将 {viewModel.SelectedSystem} {upload.Architecture} 待上传的升级包补传到 Artifactory 的 Release_local/WarrenqF1/Updates/，无需重新编译或公证。是否继续？"
                         : $"{viewModel.SelectedSystem} · {viewModel.SelectedReleaseType}\n" +
                         (viewModel.X64.Selected ? $"x64　{viewModel.X64.CurrentVersion} → {viewModel.X64.NextVersion}\n" : "") +
                         (viewModel.Arm64.Selected ? $"arm64　{viewModel.Arm64.CurrentVersion} → {viewModel.Arm64.NextVersion}\n" : "") +
                         (action == "notary" ? "校验原签名 DMG 及暂存目录，继续公证，不重新编译。" :
                          resume ? "校验上次编译结果，可复用时直接继续打包，否则拉取代码并重新编译。" :
                          viewModel.IsBatch ? "两个架构共用一次 git pull --ff-only 和依赖下载，随后并行打包。" : "打包前将执行 git pull --ff-only。") +
-                        (viewModel.SelectedReleaseType == "安装包" ? "" : "\n生成升级包后将自动上传到 Artifactory 的 Release_local/WarrenqF1/。\n") +
+                        (viewModel.SelectedReleaseType == "安装包" ? "" : "\n生成升级包后将自动上传到 Artifactory 的 Release_local/WarrenqF1/Updates/。\n") +
                         "请确认已检查本地修改并备份发布目录。脚本可能清理暂存目录，更新旧版本基线和差分产物。是否继续？",
                     TextWrapping = Avalonia.Media.TextWrapping.Wrap
                 },

@@ -15,8 +15,8 @@ try {
 	$listener.Start()
 	$script = Join-Path $root 'publish-upgrade-archive.ps1'
 	$source = [IO.File]::ReadAllText((Join-Path $desktop 'publish-upgrade-archive.ps1'))
-	$source = $source.Replace('https://repo.gildata.com', $local)
-	if (!$source.Contains("$local/artifactory/Release_local/WarrenqF1/") -or $source.Contains('repo.gildata.com')) { throw 'Invalid test endpoint' }
+	$source = $source.Replace('https://repo.gildata.com:443', $local)
+	if (!$source.Contains("$local/artifactory/Release_local/WarrenqF1/Updates/") -or $source.Contains('repo.gildata.com')) { throw 'Invalid test endpoint' }
 	[IO.File]::WriteAllText($script, $source, [Text.UTF8Encoding]::new($true))
 	Copy-Item (Join-Path $desktop 'publish-openclaw.ps1') $root
 	Add-Content -LiteralPath (Join-Path $root 'publish-openclaw.ps1') -Value @'
@@ -42,7 +42,7 @@ function xcrun {
 				$ctx = $request.Result
 				$req = $ctx.Request
 				try {
-					if ($req.RawUrl -cne "/artifactory/Release_local/WarrenqF1/$rid-1.0.3.zip" -or $req.Headers['X-JFrog-Art-Api'] -ne 'fixture-only') { throw 'Wrong auth or target' }
+					if ($req.RawUrl -cne "/artifactory/Release_local/WarrenqF1/Updates/$rid-1.0.3.zip" -or $req.Headers['X-JFrog-Art-Api'] -ne 'fixture-only') { throw 'Wrong auth or target' }
 					if ($code -in 404,200) {
 						if ($req.HttpMethod -ne 'HEAD') { throw 'Expected HEAD' }
 						if ($code -eq 200) { $ctx.Response.Headers['X-Checksum-Sha256'] = (Get-FileHash $zip).Hash }
