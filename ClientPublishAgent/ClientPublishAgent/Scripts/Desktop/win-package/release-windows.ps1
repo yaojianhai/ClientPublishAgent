@@ -90,7 +90,7 @@ function New-WindowsInstaller {
 
 # 所有新文件都在输出盘准备，提交时只重命名。升级清单最后替换。
 function Complete-WindowsRelease {
-	param($Root, $Current, $Next, $Kind, [bool]$Backup, $HostUrl)
+	param($Root, $Current, $Next, $Kind, [bool]$Backup, $HostUrl, [ref]$GeneratedDelta)
 	Assert-WindowsRelease $Root $Current $Next $Kind $Backup
 	$stage = Join-Path $Root 'StagingRelease'
 	$old = Join-Path $Root 'OldRelease'
@@ -180,6 +180,7 @@ function Complete-WindowsRelease {
 			$marker.Dispose()
 			if (-not $keep) { [IO.File]::Delete($pending) }
 		}
+		if ($null -ne $GeneratedDelta) { $GeneratedDelta.Value = [bool]$delta }
 		if ($Kind -ne 'installer' -and -not $delta) { Write-Host '[结果] 首次建立升级基线，未生成差分包' }
 		else { Write-Host '[结果] 产物已校验并提交' }
 	} finally {

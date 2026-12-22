@@ -1,0 +1,215 @@
+﻿# 将当前版本的升级产物和升级清单打包后发布到 Artifactory。
+param(
+	[Parameter(Mandatory)][string]$RootDirectory,
+	[Parameter(Mandatory)][ValidateSet('win-x64','win-arm64','linux-x64','linux-arm64','osx-x64','osx-arm64')][string]$RuntimeIdentifier,
+	[Parameter(Mandatory, ParameterSetName='New')][string]$CurrentVersion,
+	[Parameter(Mandatory, ParameterSetName='New')][string]$NextVersion,
+	[Parameter(Mandatory, ParameterSetName='Retry')][switch]$Retry
+)
+
+$ErrorActionPreference = 'Stop'
+if ([Console]::IsOutputRedirected -and [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+	$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+}
+$mac = $RuntimeIdentifier -like 'osx-*'
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.Net.Http
+. (Join-Path $PSScriptRoot 'publish-openclaw.ps1')
+
+function Assert-UpgradeFile([string]$Path) {
+	$item = Get-Item -LiteralPath $Path -Force
+	if ($item.PSIsContainer -or $item.Length -le 0 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+		throw "升级文件为空或不是普通文件：$Path"
+	}
+}
+
+function Assert-MacUpgradeImage([string]$Path, [bool]$FullImage) {
+	$requirement = '=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+	& codesign --verify --strict -R $requirement $Path
+	if ($LASTEXITCODE -ne 0) { throw "DMG 的 Developer ID 签名无效：$Path" }
+	if ($FullImage) {
+		& xcrun stapler validate $Path
+		if ($LASTEXITCODE -ne 0) { throw "DMG 的公证票据无效：$Path" }
+	}
+}
+
+function New-UpgradeArchive($Destination) {
+	Write-Host '[阶段] 压缩升级文件'
+	$feed = if ($mac) { 'mac_app_update.json' } else { 'oss_config.json' }
+	$packet = if ($mac) { "app_v${CurrentVersion}_to_v${NextVersion}.dmg" } else { "patch_v${CurrentVersion}_to_v${NextVersion}" }
+	$fileName = if ($mac) { $packet } else { "$packet.zip" }
+	$feedPath = Join-Path $directory $feed
+	Assert-UpgradeFile $feedPath
+	# 保留完整历史清单。仅从本次的版本记录选取二进制文件，不扫描历史文件或其他 ZIP。
+	$bytes = [IO.File]::ReadAllBytes($feedPath)
+	$json = [Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xfeff).Trim()
+	if (-not $json.StartsWith('[')) { throw "升级清单必须为 JSON 数组：$feed" }
+	$entries = @(($json | ConvertFrom-Json) | Where-Object { $_.Version -ceq $NextVersion -and $_.PacketName -ceq $packet })
+	if ($entries.Count -ne 1) { throw "升级清单缺少唯一匹配记录：$packet" }
+	$record = $entries[0]
+	$files = [ordered]@{}
+	$files[$fileName] = $record.Hash
+	if ($mac -and $null -ne $record.Delta) {
+		$deltaHash = [string]$record.Delta.Hash
+		if ($record.Delta.FromVersion -cne $CurrentVersion -or $deltaHash -notmatch '^[a-f0-9]{64}$') { throw 'macOS 差分记录无效。' }
+		$files["delta_v${CurrentVersion}_to_v${NextVersion}-$deltaHash.delta.dmg"] = $deltaHash
+	}
+
+	$temp = $Destination + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+	try {
+		$output = [IO.File]::Open($temp, 'CreateNew', 'Write', 'None')
+		try {
+			$zip = [IO.Compression.ZipArchive]::new($output, [IO.Compression.ZipArchiveMode]::Create, $true)
+			try {
+				$entry = $zip.CreateEntry($feed, [IO.Compression.CompressionLevel]::Optimal)
+				$entry.LastWriteTime = [DateTimeOffset]::new(2000,1,1,0,0,0,[TimeSpan]::Zero)
+				$stream = $entry.Open()
+				try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+				foreach ($name in $files.Keys) {
+					$path = Join-Path $directory $name
+					Assert-UpgradeFile $path
+					if ($mac) { Assert-MacUpgradeImage $path ($name -ceq $fileName) }
+					$source = [IO.File]::OpenRead($path)
+					try {
+						if ($files[$name] -notmatch '^[a-fA-F0-9]{64}$' -or (Get-FileHash -InputStream $source -Algorithm SHA256).Hash -ne $files[$name]) {
+							throw "升级文件与清单 SHA-256 不一致：$name"
+						}
+						$source.Position = 0
+						# ZIP 和压缩 DMG 不再二次压缩，避免大文件占用大量 CPU 和内存。
+						$entry = $zip.CreateEntry($name, [IO.Compression.CompressionLevel]::NoCompression)
+						$entry.LastWriteTime = [DateTimeOffset]::new(2000,1,1,0,0,0,[TimeSpan]::Zero)
+						$stream = $entry.Open()
+						try { $source.CopyTo($stream) } finally { $stream.Dispose() }
+					} finally { $source.Dispose() }
+				}
+			} finally { $zip.Dispose() }
+		} finally { $output.Dispose() }
+		if ([IO.File]::Exists($Destination)) {
+			Assert-UpgradeFile $Destination
+			if ((Get-FileHash -LiteralPath $Destination).Hash -ne (Get-FileHash -LiteralPath $temp).Hash) {
+				throw "已有同名 ZIP，内容不同，未覆盖：$Destination"
+			}
+		} else { [IO.File]::Move($temp, $Destination) }
+	} finally { [IO.File]::Delete($temp) }
+	Write-Host "升级归档：$Destination"
+}
+
+function Send-UpgradeArchive($Path, $Hash) {
+	Write-Host '[阶段] 上传升级包'
+	$url = 'https://repo.gildata.com/artifactory/Release_local/WarrenqF1/' + [IO.Path]::GetFileName($Path)
+	$token = Get-OpenClawApiToken
+	$handler = [Net.Http.HttpClientHandler]::new()
+	$handler.AllowAutoRedirect = $false
+	$client = [Net.Http.HttpClient]::new($handler)
+	try {
+		$client.Timeout = [TimeSpan]::FromMinutes(30)
+		$client.DefaultRequestHeaders.Add('X-JFrog-Art-Api', $token)
+
+		for ($attempt = 1; $attempt -le 3; $attempt++) {
+			$status = 0
+			$response = $null
+			$content = [Net.Http.StreamContent]::new([IO.File]::OpenRead($Path))
+			try {
+				$content.Headers.ContentType = [Net.Http.Headers.MediaTypeHeaderValue]::new('application/zip')
+				# 对同名制品先核对摘要，网络中断后的重试也能识别上次已成功的上传。
+				$probe = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Head, $url)
+				try {
+					$response = $client.SendAsync($probe).GetAwaiter().GetResult()
+					if ($response.IsSuccessStatusCode) {
+						if ($response.Headers.Contains('X-Checksum-Sha256') -and ($response.Headers.GetValues('X-Checksum-Sha256') -join '') -eq $Hash) {
+							Write-Host "[结果] 已核对远端升级包：$url"
+							return
+						}
+						throw "远端已有同名制品且无法确认内容一致，未覆盖：$url"
+					}
+				} finally { $probe.Dispose() }
+				if ([int]$response.StatusCode -in 404,405) {
+					$response.Dispose()
+					$put = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Put, $url)
+					try {
+						$put.Headers.Add('X-Checksum-Sha256', $Hash)
+						$put.Headers.Add('If-None-Match', '*')
+						$put.Content = $content
+						$response = $client.SendAsync($put).GetAwaiter().GetResult()
+					} finally { $put.Dispose() }
+				}
+				$status = [int]$response.StatusCode
+				if ($status -in 200,201,204) {
+					$type = $response.Content.Headers.ContentType.MediaType
+					if ($type -eq 'text/html') { throw '仓库返回了网页，请检查认证和代理配置。' }
+					if ($type -match 'json') {
+						$result = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
+						if ($result.errors -or ($result.checksums.sha256 -and $result.checksums.sha256 -ne $Hash)) {
+							throw 'Artifactory 返回了错误或不匹配的 SHA-256。'
+						}
+					}
+					if ($response.Headers.Contains('X-Checksum-Sha256') -and ($response.Headers.GetValues('X-Checksum-Sha256') -join '') -ne $Hash) {
+						throw 'Artifactory 返回的 SHA-256 不匹配。'
+					}
+					Write-Host "[结果] 升级包已上传：$url"
+					return
+				}
+				if ($status -notin 408,429,500,502,503,504) {
+					throw "Artifactory 上传失败 HTTP $status，请检查 Release_local 写入权限和同名制品。"
+				}
+			} catch [Net.Http.HttpRequestException], [OperationCanceledException] {
+				$status = '网络异常或超时'
+			} finally {
+				$content.Dispose()
+				if ($response) { $response.Dispose() }
+			}
+			if ($attempt -eq 3) { throw "Artifactory 上传失败（$status），已尝试 3 次。" }
+			Write-Host "Artifactory 暂时不可用（$status），即将重试。"
+			Start-Sleep -Seconds (2 * $attempt)
+		}
+	} finally { $client.Dispose() }
+}
+
+$directory = Join-Path ([IO.Path]::GetFullPath($RootDirectory)) 'OutputPatchPackage'
+$pending = Join-Path $directory ".$RuntimeIdentifier.upload.json"
+function Save-UploadState {
+	$tmp = $pending + '.tmp'
+	[IO.File]::WriteAllText($tmp, ($state | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+	if ([IO.File]::Exists($pending)) {
+		[IO.File]::Replace($tmp, $pending, "$pending.bak")
+		[IO.File]::Delete("$pending.bak")
+	}
+	else { [IO.File]::Move($tmp, $pending) }
+}
+
+$lock = [IO.File]::Open((Join-Path $RootDirectory ".$RuntimeIdentifier.upload.lock"), 'OpenOrCreate', 'ReadWrite', 'None')
+try {
+	if ($Retry) {
+		Assert-UpgradeFile $pending
+		$state = [IO.File]::ReadAllText($pending) | ConvertFrom-Json
+		$CurrentVersion = $state.Current
+		$NextVersion = $state.Next
+	} else {
+		if ([IO.File]::Exists($pending)) { throw "上次升级包尚未上传，请先补传：$pending" }
+		$state = [pscustomobject]@{ Current=$CurrentVersion; Next=$NextVersion; Format=$(if ($mac) { 'dmg' } else { 'patch' }); Hash='' }
+	}
+	foreach ($version in $CurrentVersion, $NextVersion) {
+		if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw "升级版本号无效：$version" }
+	}
+	if ([version]$NextVersion -le [version]$CurrentVersion) {
+		throw '升级版本或平台无效。'
+	}
+	if (-not $Retry) { Save-UploadState }
+	$archive = Join-Path $directory "$RuntimeIdentifier-$NextVersion.zip"
+	# 旧补传记录缺少归档格式时，重新验证原始 DMG、签名和票据，并核对原 ZIP。
+	if (-not $state.Hash -or ($mac -and $state.Format -cne 'dmg')) {
+		New-UpgradeArchive $archive
+		$hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+		if ($state.Hash -and $state.Hash -ne $hash) { throw "待上传 ZIP 已改变：$archive" }
+		$state.Hash = $hash
+		if ($mac) { Add-Member -InputObject $state -NotePropertyName Format -NotePropertyValue 'dmg' -Force }
+		Save-UploadState
+	} else {
+		Assert-UpgradeFile $archive
+		if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $state.Hash) { throw "待上传 ZIP 已改变：$archive" }
+	}
+	Send-UpgradeArchive $archive $state.Hash
+	[IO.File]::Delete($pending)
+} catch {
+	throw "升级归档或上传未完成：$($_.Exception.Message) 可使用 publish-upgrade-archive.ps1 -Retry -RuntimeIdentifier $RuntimeIdentifier -RootDirectory '$RootDirectory' 补传。"
+} finally { $lock.Dispose() }

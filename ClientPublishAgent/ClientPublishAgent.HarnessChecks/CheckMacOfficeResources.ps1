@@ -36,10 +36,11 @@ try {
 	$executable = Join-Path $macos 'Test'
 	$helper = Join-Path $update 'Helper'
 	if ($IsMacOS) {
-		$arch = (& uname -m).Trim()
-		$toolArch = switch ($arch) { 'arm64' { 'arm64' } 'x86_64' { 'x64' } default { throw "不支持的架构：$arch" } }
-		$testBinary = Join-Path $scripts "$toolArch/GeneralUpdate.Tools.Cmd"
-		Copy-Item -LiteralPath $testBinary -Destination $executable
+		$testSource = Join-Path $root 'test.c'
+		[IO.File]::WriteAllText($testSource, 'int main(void) { return 0; }')
+		$testBinary = $executable
+		& xcrun clang $testSource -o $testBinary
+		if ($LASTEXITCODE -ne 0) { throw '无法构建 Mach-O 测试程序。' }
 		Copy-Item -LiteralPath $testBinary -Destination $helper
 	}
 	else {

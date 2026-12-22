@@ -28,6 +28,11 @@ Set-Content (Join-Path $OutputDirectory $state.FileName) 'resumed signed DMG'
 	$state = @{ Profile='test'; Identity='fixture'; FileName='WarrenqF1-1.0.1-osx-arm64.dmg'; Bundle='com.gildata.warrenqf1'; StagingHash=(Get-OpenClawTreeHash $stage) }
 	$state | ConvertTo-Json | Set-Content (Join-Path $pending 'resume.json')
 	$wrapper = Join-Path $mac 'mac-publish&upgrade&package.ps1'
+	Set-Content (Join-Path $test 'publish-upgrade-archive.ps1') @'
+param($RootDirectory,$RuntimeIdentifier,$CurrentVersion,$NextVersion)
+if ($RuntimeIdentifier -ne 'osx-arm64' -or !(Test-Path (Join-Path $RootDirectory "back_$NextVersion"))) { throw 'Upload must follow backup' }
+Add-Content (Join-Path $RootDirectory 'uploads') "$RuntimeIdentifier-$NextVersion.zip"
+'@
 	$params = @{ CurrentVersion='1.0.0'; NextVersion='1.0.1'; RootDirectory=$root; SigningIdentity='fixture'; NotaryKeychainProfile='test'; RuntimeIdentifier='osx-arm64'; PackageType='upgrade-installer'; OssHost='https://example.test/osx-arm64' }
 	try { & $wrapper @params; throw 'duplicate accepted' } catch { if ($_.Exception.Message -notmatch '继续公证') { throw } }
 	Set-Content (Join-Path $stage 'unexpected') 'modified'
@@ -35,6 +40,7 @@ Set-Content (Join-Path $OutputDirectory $state.FileName) 'resumed signed DMG'
 	Remove-Item -LiteralPath (Join-Path $stage 'unexpected')
 	$env:MAC_BINARY_DELTA_TOOL = $null
 	& $wrapper @params -ResumeFailed
+	if ((Get-Content (Join-Path $root 'uploads') -Raw).Trim() -cne 'osx-arm64-1.0.1.zip') { throw 'Expected one upload' }
 	foreach ($file in 'OutputPatchPackage/mac_app_update.json','OutputPatchPackage/app_v1.0.0_to_v1.0.1.dmg','output/WarrenqF1-1.0.1-osx-arm64.dmg','back_1.0.1/generalupdate.manifest.json') {
 		if (-not [IO.File]::Exists((Join-Path $root $file))) { throw "Missing $file" }
 	}

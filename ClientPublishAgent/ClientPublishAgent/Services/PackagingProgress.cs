@@ -22,18 +22,9 @@ public sealed class PackagingProgress
         bool downloadOpenClaw, bool downloadModules, bool prepared, string directory)
     {
         var windows = plan.Runtime.StartsWith("win-", StringComparison.Ordinal);
-        var mac = plan.Runtime.StartsWith("osx-", StringComparison.Ordinal);
-        _path = Path.Combine(directory, $"timings-{plan.Runtime}-{(aot ? "aot" : "jit")}-{(batch ? "batch" : "single")}-{(plan.SignedMac ? "signed" : "plain")}.json");
+        var mac = plan.IsMacOS;
+        _path = Path.Combine(directory, $"timings-{plan.Runtime}-{(aot ? "aot" : "jit")}-{(batch ? "batch" : "single")}-{(mac ? "signed" : "plain")}.json");
         _history = ReadHistory();
-        void Add(string name, double fallback, string variant = "")
-        {
-            var key = name + variant;
-            var seconds = _history.GetValueOrDefault(key);
-            if (seconds is < 0.1 or > 86400) seconds = fallback;
-            _steps.Add(new Step(name, key, seconds));
-            _total += seconds;
-        }
-
         void Archives()
         {
             Add("准备共享依赖", 1);
@@ -66,19 +57,42 @@ public sealed class PackagingProgress
         }
 
         if (!windows) Add(mac ? "生成 macOS 分发文件" : "生成 Linux 分发文件", 2);
-        if (plan.HasUpdate && !plan.SignedMac) Add("生成差分包", windows ? 290 : 150);
+        if (plan.HasUpdate && !mac) Add("生成差分包", windows ? 290 : 150);
         if (mac)
         {
-            if (!resume && (plan.SignedMac || plan.Type != "upgrade"))
+            if (!resume)
             {
-                if (plan.SignedMac) Add("签名 macOS 应用", 45);
+                Add("签名 macOS 应用", 45);
                 Add("创建 DMG", 60);
             }
-            if (plan.SignedMac) Add("等待 DMG 公证", 120, resume ? "-resume" : "");
-            if (plan.SignedMac && plan.HasUpdate) Add("生成 macOS 升级包", 60);
+            Add("等待 DMG 公证", 120, resume ? "-resume" : "");
+            if (plan.HasUpdate) Add("生成 macOS 升级包", 60);
         }
         else if (plan.Type != "upgrade") Add("生成安装包", windows ? 840 : 80);
         Add("校验并备份", 8, plan.Type == "installer" ? "-installer" : "");
+        if (plan.HasUpdate) AddUpload(mac);
+    }
+
+    public PackagingProgress(string runtime, string directory)
+    {
+        _path = Path.Combine(directory, $"timings-{runtime}-upload.json");
+        _history = ReadHistory();
+        AddUpload(runtime.StartsWith("osx-", StringComparison.Ordinal));
+    }
+
+    private void AddUpload(bool mac)
+    {
+        Add("压缩升级文件", mac ? 10 : 3);
+        Add("上传升级包", mac ? 90 : 20);
+    }
+
+    private void Add(string name, double fallback, string variant = "")
+    {
+        var key = name + variant;
+        var seconds = _history.GetValueOrDefault(key);
+        if (seconds is < 0.1 or > 86400) seconds = fallback;
+        _steps.Add(new Step(name, key, seconds));
+        _total += seconds;
     }
 
     public void Advance(string stage, TimeSpan now)

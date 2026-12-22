@@ -12,6 +12,7 @@ try {
 	$env:MAC_DELTA_BASE_DMG = $null
 	Copy-Item -LiteralPath (Join-Path $desktop 'mac-package/upgrade-mac.ps1') -Destination $mac
 	Copy-Item -LiteralPath (Join-Path $desktop 'publish-root-config.ps1') -Destination $root
+	Set-Content -LiteralPath (Join-Path $root 'publish-upgrade-archive.ps1') -Value 'param($RuntimeIdentifier) if ($RuntimeIdentifier -ne "osx-arm64") { throw "Expected Mac archive" }'
 	Set-Content -LiteralPath (Join-Path $root 'backup-staging-release.ps1') -Value 'function Backup-StagingRelease {}'
 	Set-Content -LiteralPath (Join-Path $updates 'oss_config.json') -Value 'legacy feed'
 	Set-Content -LiteralPath (Join-Path $mac 'package-mac.ps1') -Value @'
@@ -28,6 +29,11 @@ Set-Content -LiteralPath (Join-Path $OutputDirectory "WarrenqF1-$version-$Runtim
 		OssHost = 'https://example.test/osx-arm64'; SigningIdentity = 'test identity'; NotaryKeychainProfile = 'test profile'
 		BackupStagingRelease = $false
 	}
+	$invalid = $params.Clone()
+	$invalid.SigningIdentity = $invalid.NotaryKeychainProfile = ''
+	try { & (Join-Path $mac 'upgrade-mac.ps1') @invalid; throw 'Missing signing configuration accepted' }
+	catch { if ($_.Exception.Message -notlike '*Developer ID Application*notarytool*') { throw } }
+	if (Test-Path (Join-Path $staging 'generalupdate.manifest.json')) { throw 'Invalid release modified staging' }
 	& (Join-Path $mac 'upgrade-mac.ps1') @params
 	$feed = Join-Path $updates 'mac_app_update.json'
 	$first = Get-Content -LiteralPath $feed -Raw | ConvertFrom-Json -NoEnumerate

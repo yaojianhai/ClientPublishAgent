@@ -15,6 +15,26 @@
 	Write-Host "源码拉取完成，提交 $commit"
 }
 
+function Assert-MacDistributionSettings([string]$Identity, [string]$Profile) {
+	if ([string]::IsNullOrWhiteSpace($Identity) -or $Identity.Trim() -eq '-' -or [string]::IsNullOrWhiteSpace($Profile)) {
+		throw 'macOS 打包必须提供 Developer ID Application 签名身份和 notarytool 钥匙串配置名称。'
+	}
+}
+
+function Assert-DesktopUploadReady($Root, $Runtime) {
+	$pending = Join-Path $Root "OutputPatchPackage/.$Runtime.upload.json"
+	if ([IO.File]::Exists($pending)) {
+		throw "上次升级包尚未上传。请先补传，避免更新基线：publish-upgrade-archive.ps1 -Retry -RuntimeIdentifier $Runtime -RootDirectory '$Root'"
+	}
+}
+
+# 组合任务交给调用方在安装包和备份成功后上传，单独执行升级脚本时直接上传。
+function Publish-DesktopArchive($Root, $Runtime, $Current, $Next, $DeferredUpload) {
+	$request = @{ RootDirectory=$Root; RuntimeIdentifier=$Runtime; CurrentVersion=$Current; NextVersion=$Next }
+	if ($null -ne $DeferredUpload) { $DeferredUpload.Value = $request }
+	else { & (Join-Path $PSScriptRoot 'publish-upgrade-archive.ps1') @request }
+}
+
 function Assert-DesktopBuildInputs {
 	param([string[]]$Projects, [string]$Node, [string]$Root)
 	foreach ($path in @($Projects) + $Node) {

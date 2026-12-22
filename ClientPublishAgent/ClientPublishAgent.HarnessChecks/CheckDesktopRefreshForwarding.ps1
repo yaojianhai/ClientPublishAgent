@@ -10,7 +10,7 @@ try {
 	New-Item -ItemType Directory -Force -Path $win, $mac, (Join-Path $output 'StagingRelease') | Out-Null
 	$env:REFRESH_FIXTURE_OUTPUT = $output
 	Set-Content -LiteralPath (Join-Path $desktop 'backup-staging-release.ps1') -Value 'function Backup-StagingRelease { param($StagingDirectory, $Version) }'
-	Set-Content -LiteralPath (Join-Path $desktop 'publish-root-config.ps1') -Value 'function Resolve-DesktopPublishRootDirectory { param($RuntimeIdentifier, $RepositoryRoot, $RootDirectory) return $RootDirectory }'
+	Copy-Item -LiteralPath (Join-Path $scripts 'publish-root-config.ps1') -Destination $desktop
 	Set-Content -LiteralPath (Join-Path $win 'publish-config.ps1') -Value 'function Get-WindowsPublishRootDirectory { return $env:REFRESH_FIXTURE_OUTPUT }'
 	Set-Content -LiteralPath (Join-Path $win 'release-windows.ps1') -Value 'function Assert-WindowsRelease {}'
 	$fakePublish = 'param($RuntimeIdentifier, $RootDirectory, $SourceDirectory, $PublishAot, $RefreshOpenClaw, $RefreshNodeModules) Set-Content -LiteralPath (Join-Path $env:REFRESH_FIXTURE_OUTPUT "arguments.txt") -Value "$RefreshOpenClaw,$RefreshNodeModules"; $global:LASTEXITCODE = 0'
@@ -28,7 +28,7 @@ try {
 	}
 	foreach ($name in @('mac-publish&upgrade&package.ps1')) {
 		Copy-Item -LiteralPath (Join-Path $scripts "mac-package\$name") -Destination $mac
-		$args = @('-NoProfile', '-File', (Join-Path $mac $name), '-RuntimeIdentifier', 'osx-x64', '-CurrentVersion', '1.0.0', '-NextVersion', '1.0.1', '-RefreshOpenClaw', 'true', '-RefreshNodeModules', 'false')
+		$args = @('-NoProfile', '-File', (Join-Path $mac $name), '-RuntimeIdentifier', 'osx-x64', '-CurrentVersion', '1.0.0', '-NextVersion', '1.0.1', '-RefreshOpenClaw', 'true', '-RefreshNodeModules', 'false', '-SigningIdentity', 'fixture', '-NotaryKeychainProfile', 'fixture')
 		if ($name -eq 'mac-publish&upgrade&package.ps1') { $args += @('-RootDirectory', $output, '-PackageType', 'upgrade') }
 		& (Get-Process -Id $PID).Path @args
 		if ($LASTEXITCODE -ne 0 -or (Get-Content -LiteralPath (Join-Path $output 'arguments.txt') -Raw).Trim() -ne 'true,false') { throw "macOS forwarding failed: $name" }

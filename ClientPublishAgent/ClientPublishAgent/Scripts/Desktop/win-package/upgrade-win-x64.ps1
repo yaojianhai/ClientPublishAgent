@@ -6,6 +6,7 @@
 	[string]$RootDirectory,
 	[string]$SourceDirectory = $env:CLIENT_PUBLISH_SOURCE_DIRECTORY,
 	[bool]$BackupStagingRelease = $true,
+	[ref]$DeferredUpload,
 	[ValidateSet("upgrade","upgrade-installer","installer")][string]$PackageType = "upgrade"
 )
 
@@ -51,4 +52,9 @@ $manifest = [ordered]@{
 }
 [System.IO.File]::WriteAllText((Join-Path $stagingDirectory "generalupdate.manifest.json"), ($manifest | ConvertTo-Json -Compress), [System.Text.UTF8Encoding]::new($false))
 
-Complete-WindowsRelease $rootDirectory $CurrentVersion $NextVersion $PackageType $BackupStagingRelease $OssHost
+if ($PackageType -ne 'installer') { Assert-DesktopUploadReady $rootDirectory $RuntimeIdentifier }
+$generated = $false
+Complete-WindowsRelease $rootDirectory $CurrentVersion $NextVersion $PackageType $BackupStagingRelease $OssHost ([ref]$generated)
+if ($generated) {
+	Publish-DesktopArchive $rootDirectory $RuntimeIdentifier $CurrentVersion $NextVersion $DeferredUpload
+}

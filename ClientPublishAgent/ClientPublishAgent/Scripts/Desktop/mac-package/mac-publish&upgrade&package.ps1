@@ -21,15 +21,11 @@
 )
 
 $ErrorActionPreference = "Stop"
-$hasSigningIdentity = -not [string]::IsNullOrWhiteSpace($SigningIdentity)
-$hasNotaryKeychainProfile = -not [string]::IsNullOrWhiteSpace($NotaryKeychainProfile)
-if ($hasSigningIdentity -ne $hasNotaryKeychainProfile) {
-	throw "macOS 完整分发要求同时提供 Developer ID 签名身份和 notarytool 钥匙串配置名称；两项都留空时生成未签名测试包。"
-}
 $publishAotEnabled = $PublishAot -eq "true"
 $backupScript = Join-Path (Split-Path -Parent $PSScriptRoot) "backup-staging-release.ps1"
 . $backupScript
 . (Join-Path (Split-Path -Parent $PSScriptRoot) "publish-root-config.ps1")
+Assert-MacDistributionSettings $SigningIdentity $NotaryKeychainProfile
 $publishScript = Join-Path $PSScriptRoot "publish-mac.ps1"
 $upgradeScript = Join-Path $PSScriptRoot "upgrade-mac.ps1"
 $packageScript = Join-Path $PSScriptRoot "package-mac.ps1"
@@ -74,7 +70,7 @@ $packageParameters.SigningIdentity = $SigningIdentity
 $packageParameters.NotaryKeychainProfile = $NotaryKeychainProfile
 if (Test-Path -LiteralPath (Join-Path $rootDirectory "back_$NextVersion")) { throw "备份 back_$NextVersion 已存在，请检查版本号。" }
 $resume = $null
-if ($hasSigningIdentity -and [IO.Directory]::Exists($rootDirectory)) {
+if ([IO.Directory]::Exists($rootDirectory)) {
 	$pending = @(foreach ($dir in Get-ChildItem -LiteralPath $rootDirectory -Directory -Filter '.mac-notary-*' -Force) {
 		if ($dir.Name -cnotmatch '^\.mac-notary-[0-9a-f]{32}$' -or $dir.LinkTarget) { continue }
 		$file = Join-Path $dir.FullName 'resume.json'
@@ -104,17 +100,18 @@ if (-not $resume) {
 Write-Host '[阶段] 生成 macOS 分发文件'
 $upgradeParameters.SigningIdentity = $SigningIdentity
 $upgradeParameters.NotaryKeychainProfile = $NotaryKeychainProfile
-if ($hasSigningIdentity -and $PackageType -in "upgrade", "upgrade-installer") {
+if ($PackageType -in "upgrade", "upgrade-installer") {
 	$upgradeParameters.BundleIdentifier = $BundleIdentifier
 	if ($PackageType -eq "upgrade-installer") { $upgradeParameters.InstallerOutputDirectory = $packageParameters.OutputDirectory }
 }
-if ($PackageType -in "upgrade", "upgrade-installer") { & $upgradeScript @upgradeParameters }
+$upload = $null
+if ($PackageType -in "upgrade", "upgrade-installer") { & $upgradeScript @upgradeParameters -DeferredUpload ([ref]$upload) }
 if ($PackageType -eq "installer") {
 	$stagingDirectory = Join-Path $rootDirectory "StagingRelease"
 	$manifest = [ordered]@{ mainAppName = "WarrenqF1.Desktop"; clientVersion = $NextVersion; appType = "OssClient"; updateAppName = "WarrenqF1.Updater"; updatePath = "update/" }
 	[System.IO.File]::WriteAllText((Join-Path $stagingDirectory "generalupdate.manifest.json"), ($manifest | ConvertTo-Json -Compress), [System.Text.UTF8Encoding]::new($false))
+	& $packageScript @packageParameters
 }
-if ($PackageType -eq "installer" -or ($PackageType -eq "upgrade-installer" -and -not $hasSigningIdentity)) { & $packageScript @packageParameters }
 $stagingDirectory = Join-Path $rootDirectory "StagingRelease"
 $manifestFile = Join-Path $stagingDirectory "generalupdate.manifest.json"
 if (-not (Test-Path -LiteralPath $manifestFile -PathType Leaf)) { throw "未找到升级发布清单：$manifestFile" }
@@ -122,3 +119,4 @@ $manifest = Get-Content -LiteralPath $manifestFile -Raw | ConvertFrom-Json -Erro
 $clientVersion = ([string]$manifest.clientVersion).Trim()
 if ([string]::IsNullOrWhiteSpace($clientVersion)) { throw "升级发布清单未包含有效的 clientVersion：$manifestFile" }
 Backup-StagingRelease -StagingDirectory $stagingDirectory -Version $clientVersion
+if ($upload) { & (Join-Path $scriptsDirectory 'publish-upgrade-archive.ps1') @upload }

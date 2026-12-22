@@ -1,0 +1,134 @@
+﻿$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$desktop = Join-Path (Split-Path $PSScriptRoot) 'ClientPublishAgent/Scripts/Desktop'
+$root = Join-Path ([IO.Path]::GetTempPath()) ('archive test ' + [guid]::NewGuid().ToString('N'))
+$token = $env:ARTIFACTORY_API_TOKEN
+$env:ARTIFACTORY_API_TOKEN = 'fixture-only'
+$listener = [Net.HttpListener]::new()
+try {
+	[void][IO.Directory]::CreateDirectory($root)
+	$port = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+	$port.Start()
+	$local = 'http://127.0.0.1:' + $port.LocalEndpoint.Port
+	$port.Stop()
+	$listener.Prefixes.Add("$local/")
+	$listener.Start()
+	$script = Join-Path $root 'publish-upgrade-archive.ps1'
+	$source = [IO.File]::ReadAllText((Join-Path $desktop 'publish-upgrade-archive.ps1'))
+	$source = $source.Replace('https://repo.gildata.com', $local)
+	if (!$source.Contains("$local/artifactory/Release_local/WarrenqF1/") -or $source.Contains('repo.gildata.com')) { throw 'Invalid test endpoint' }
+	[IO.File]::WriteAllText($script, $source, [Text.UTF8Encoding]::new($true))
+	Copy-Item (Join-Path $desktop 'publish-openclaw.ps1') $root
+	Add-Content -LiteralPath (Join-Path $root 'publish-openclaw.ps1') -Value @'
+
+function codesign {
+	if ($args[0] -ne '--verify' -or $args[3] -notlike '=anchor apple generic*' -or $args[-1] -notlike '*.dmg') { throw 'Unexpected codesign arguments' }
+	$global:LASTEXITCODE = [int][IO.File]::Exists((Join-Path $PSScriptRoot 'bad-signature'))
+}
+function xcrun {
+	if ($args[0] -ne 'stapler' -or $args[1] -ne 'validate' -or $args[-1] -notlike '*app_v*.dmg') { throw 'Unexpected stapler arguments' }
+	$global:LASTEXITCODE = [int][IO.File]::Exists((Join-Path $PSScriptRoot 'bad-ticket'))
+}
+'@
+	function Test-Exchange($Params, $Responses) {
+		$shell = [PowerShell]::Create()
+		try {
+			[void]$shell.AddCommand($script).AddParameters($Params)
+			$job = $shell.BeginInvoke()
+			foreach ($code in $Responses) {
+				$request = $listener.GetContextAsync()
+				for ($i=0; $i -lt 300 -and !$job.IsCompleted -and !$request.IsCompleted; $i++) { Start-Sleep -Milliseconds 50 }
+				if (!$request.IsCompleted) { throw "Request missing: $($shell.Streams.Error) $($shell.InvocationStateInfo.Reason)" }
+				$ctx = $request.Result
+				$req = $ctx.Request
+				try {
+					if ($req.RawUrl -cne "/artifactory/Release_local/WarrenqF1/$rid-1.0.3.zip" -or $req.Headers['X-JFrog-Art-Api'] -ne 'fixture-only') { throw 'Wrong auth or target' }
+					if ($code -in 404,200) {
+						if ($req.HttpMethod -ne 'HEAD') { throw 'Expected HEAD' }
+						if ($code -eq 200) { $ctx.Response.Headers['X-Checksum-Sha256'] = (Get-FileHash $zip).Hash }
+					} else {
+						if ($req.HttpMethod -ne 'PUT' -or $req.ContentType -ne 'application/zip') { throw 'Expected ZIP PUT' }
+						$hash = (Get-FileHash -InputStream $req.InputStream -Algorithm SHA256).Hash
+						if ($hash -ne $req.Headers['X-Checksum-Sha256'] -or $hash -ne (Get-FileHash $zip).Hash) { throw 'Content mismatch' }
+						$ctx.Response.Headers['X-Checksum-Sha256'] = $hash
+						if ($code -eq 201) {
+							$body = [Text.Encoding]::UTF8.GetBytes((@{ checksums = @{ sha256 = $hash } } | ConvertTo-Json))
+							$ctx.Response.ContentType = 'application/json'
+							$ctx.Response.ContentLength64 = $body.Length
+						}
+					}
+					$ctx.Response.StatusCode = $code
+					if ($code -eq 201) { $ctx.Response.OutputStream.Write($body, 0, $body.Length) }
+				} finally { $ctx.Response.Close() }
+			}
+			if (!$job.AsyncWaitHandle.WaitOne(8000)) { throw 'Unexpected additional requests' }
+			try { $shell.EndInvoke($job) | Out-Null } catch { if ($code -ne 403 -or $_ -notmatch 'HTTP 403') { throw } }
+			if ($code -ne 403 -and $shell.HadErrors) { throw "$($shell.Streams.Error)" }
+		} finally { $shell.Dispose() }
+	}
+
+	foreach ($rid in 'win-x64','win-arm64','linux-arm64','linux-x64','osx-arm64','osx-x64') {
+		$target = Join-Path $root $rid
+		$patches = Join-Path $target 'OutputPatchPackage'
+		[void][IO.Directory]::CreateDirectory($patches)
+		$zip = Join-Path $patches "$rid-1.0.3.zip"
+		$pending = Join-Path $patches ".$rid.upload.json"
+		$mac = $rid.StartsWith('osx-')
+		$feed = if ($mac) { 'mac_app_update.json' } else { 'oss_config.json' }
+		$packet = if ($mac) { 'app_v1.0.2_to_v1.0.3.dmg' } else { 'patch_v1.0.2_to_v1.0.3' }
+		$file = if ($mac) { $packet } else { "$packet.zip" }
+		$expected = @($feed,$file)
+		Set-Content (Join-Path $patches $file) "test payload $rid"
+		$record = @{ Version='1.0.3'; PacketName=$packet; Hash=(Get-FileHash (Join-Path $patches $file)).Hash }
+		if ($rid -eq 'osx-arm64') {
+			$delta = Join-Path $patches 'delta'
+			Set-Content $delta 'delta contents'
+			$deltaHash = (Get-FileHash $delta).Hash.ToLowerInvariant()
+			$name = "delta_v1.0.2_to_v1.0.3-$deltaHash.delta.dmg"
+			Move-Item -LiteralPath $delta -Destination (Join-Path $patches $name)
+			$record.Delta = @{ FromVersion='1.0.2'; Hash=$deltaHash }
+			$expected += $name
+		}
+		@(@{Version='1.0.2'},$record) | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $patches $feed)
+		Set-Content (Join-Path $patches 'patch_v1.0.1_to_v1.0.2.zip') 'old'
+		Set-Content (Join-Path $patches 'secret.txt') 'excluded'
+		$params = @{RootDirectory=$target; RuntimeIdentifier=$rid; CurrentVersion='1.0.2'; NextVersion='1.0.3'}
+		$retry = @{RootDirectory=$target; RuntimeIdentifier=$rid; Retry=$true}
+		if ($rid -eq 'win-x64') {
+			Test-Exchange $params @(404,403)
+			if (!(Test-Path $pending)) { throw 'Missing retry state' }
+			$time = (Get-Item $zip).LastWriteTimeUtc
+			Test-Exchange $retry @(404,503,404,201)
+			if ((Get-Item $zip).LastWriteTimeUtc -ne $time) { throw 'Rebuilt archive during retry' }
+		} elseif ($rid -eq 'linux-x64') {
+			Test-Exchange $params @(200)
+		} else { Test-Exchange $params @(404,201) }
+		if (Test-Path $pending) { throw 'Retry marker not cleared' }
+		$archive = [IO.Compression.ZipFile]::OpenRead($zip)
+		try {
+			if (($archive.Entries.FullName -join ',') -cne ($expected -join ',')) { throw "Unexpected archive entries for $rid" }
+			foreach ($entry in $archive.Entries) {
+				$stream = $entry.Open()
+				try {
+					if ((Get-FileHash -InputStream $stream).Hash -ne (Get-FileHash (Join-Path $patches $entry.FullName)).Hash) { throw 'ZIP entry mismatch' }
+				} finally { $stream.Dispose() }
+			}
+		} finally { $archive.Dispose() }
+		Write-Host "PASS $rid"
+	}
+	Set-Content (Join-Path $root 'bad-signature') 'invalid'
+	try { & $script @params; throw 'Invalid signature allowed' } catch { if ($_ -notmatch 'Developer ID') { throw } }
+	Remove-Item -LiteralPath (Join-Path $root 'bad-signature')
+	Set-Content (Join-Path $root 'bad-ticket') 'invalid'
+	try { & $script @retry; throw 'Invalid ticket allowed' } catch { if ($_ -notmatch '公证票据无效') { throw } }
+	Remove-Item -LiteralPath (Join-Path $root 'bad-ticket')
+	Set-Content (Join-Path $patches $file) 'tampered'
+	try { & $script @retry; throw 'Invalid hash allowed' } catch { if ($_ -notmatch 'SHA-256') { throw } }
+	Write-Host 'Archive and upload checks passed'
+} finally {
+	$listener.Close()
+	$env:ARTIFACTORY_API_TOKEN = $token
+	if ([IO.Directory]::Exists($root) -and (Resolve-Path -LiteralPath $root).Path -eq [IO.Path]::GetFullPath($root)) {
+		Remove-Item -LiteralPath $root -Recurse -Force
+	}
+}

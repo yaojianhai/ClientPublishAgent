@@ -33,14 +33,16 @@ public static class PackagingVersionReader
 	public static (string CurrentVersion, string NextVersion)? GetLatestPatchVersions(string outputRoot)
 	{
 		ArgumentException.ThrowIfNullOrWhiteSpace(outputRoot);
+		var mac = new DirectoryInfo(outputRoot).Name is "osx-arm64" or "osx-x64";
 		var patchDirectory = Path.Combine(outputRoot, "OutputPatchPackage");
 		var latestPatch = (Directory.Exists(patchDirectory) ? Directory.EnumerateFiles(patchDirectory) : [])
 			.Select(path => new FileInfo(path))
 			.Select(file => (File: file, Match: PatchFileNamePattern.Match(file.Name)))
-			.Where(item => item.Match.Success)
+			.Where(item => item.Match.Success && (!mac || !item.Match.Groups["patch"].Success))
 			.OrderByDescending(item => item.File.LastWriteTimeUtc)
 			.ThenByDescending(item => item.File.Name, StringComparer.OrdinalIgnoreCase)
 			.FirstOrDefault();
+		if (mac && latestPatch.File is null) return null;
 		var currentVersion = latestPatch.File is null ? ReadBaseline(outputRoot) : latestPatch.Match.Groups["to"].Value;
 		if (currentVersion is null) return null;
 		return (currentVersion, IncrementVersion(currentVersion));

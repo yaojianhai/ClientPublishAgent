@@ -16,7 +16,8 @@ $stagingDirectory = Join-Path (Get-WindowsPublishRootDirectory) "StagingRelease"
 $upgradeParameters = @{ CurrentVersion = $CurrentVersion; NextVersion = $NextVersion }
 $upgradeParameters["BackupStagingRelease"] = $false
 if (-not [string]::IsNullOrWhiteSpace($OssHost)) { $upgradeParameters.OssHost = $OssHost }
-& $upgradeScript @upgradeParameters
+$upload = $null
+& $upgradeScript @upgradeParameters -DeferredUpload ([ref]$upload)
 
 $manifestFile = Join-Path $stagingDirectory "generalupdate.manifest.json"
 if (-not (Test-Path -LiteralPath $manifestFile -PathType Leaf)) { throw "未找到升级发布清单：$manifestFile" }
@@ -27,3 +28,4 @@ $installerCommand = "call `"$installerScript`" `"$stagingDirectory`" `"$clientVe
 $installerExitCode = Invoke-WindowsBatchWithLegacyEncoding -CommandLine $installerCommand
 if ($installerExitCode -ne 0) { throw "Windows 安装包打包失败，退出代码：$installerExitCode" }
 Backup-StagingRelease -StagingDirectory $stagingDirectory -Version $clientVersion
+if ($upload) { & (Join-Path (Split-Path $PSScriptRoot) 'publish-upgrade-archive.ps1') @upload }

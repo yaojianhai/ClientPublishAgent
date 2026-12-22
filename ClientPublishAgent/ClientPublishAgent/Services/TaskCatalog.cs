@@ -86,8 +86,15 @@ public static class TaskCatalog
         var config = new WindowsPublishConfigStore(configPath);
         return config.OssHost + "/" + runtimeIdentifier;
     }
+    public static void ValidateMacSigning(string? identity, string? profile)
+    {
+        if (string.IsNullOrWhiteSpace(identity) || identity.Trim() == "-" || string.IsNullOrWhiteSpace(profile))
+            throw new InvalidOperationException("macOS 打包必须填写 Developer ID Application 签名身份和 notarytool 钥匙串配置名称。");
+    }
+
     public static void ValidateRequest(PluginRequest request)
     {
+        if (request.Task == "macos-package") ValidateMacSigning(request.SigningIdentity, request.NotaryKeychainProfile);
         if (!Path.IsPathFullyQualified(request.ScriptsRoot)) throw new ArgumentException("Plugin root must be absolute.");
         static Version Parse(string value)
         {
@@ -118,7 +125,12 @@ public static class TaskCatalog
             ValidateRequest(request);
             var shell = id == "windows-package" ? PowerShellTaskRunner.ResolvePowerShell() : PowerShellTaskRunner.ResolvePowerShell7();
             if (id == "linux-package") RequireCommand("dpkg-deb");
-            if (id == "macos-package") RequireCommand("hdiutil");
+            if (id == "macos-package")
+            {
+                RequireCommand("hdiutil");
+                RequireCommand("codesign");
+                RequireCommand("xcrun");
+            }
             var directory = Path.Combine(Path.GetFullPath(request.ScriptsRoot), folder);
             var path = Path.Combine(directory, script);
             if (!File.Exists(path)) throw new FileNotFoundException("Plugin script missing.", path);
@@ -138,10 +150,9 @@ public static class TaskCatalog
                 args.AddRange(["-RefreshOpenClaw", request.RefreshOpenClaw.Value.ToString().ToLowerInvariant(),
                     "-RefreshNodeModules", request.RefreshNodeModules!.Value.ToString().ToLowerInvariant()]);
             }
-            if (id == "macos-package" && request.SigningIdentity is not null)
-                args.AddRange(["-SigningIdentity", request.SigningIdentity.Trim()]);
-            if (id == "macos-package" && request.NotaryKeychainProfile is not null)
-                args.AddRange(["-NotaryKeychainProfile", request.NotaryKeychainProfile.Trim()]);
+            if (id == "macos-package")
+                args.AddRange(["-SigningIdentity", request.SigningIdentity!.Trim(),
+                    "-NotaryKeychainProfile", request.NotaryKeychainProfile!.Trim()]);
             var ossHost = GetDesktopOssHost(request.ScriptsRoot, request.RuntimeIdentifier, request.OssHost);
             args.AddRange(["-OssHost", ossHost]);
             var root = GetDesktopOutputRoot(id, request.ScriptsRoot, request.RuntimeIdentifier);

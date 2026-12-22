@@ -46,7 +46,6 @@ foreach ($name in "OldRelease", "OutputPatchPackage", "StagingRelease") {
 }
 $packageStagingDirectory = Join-Path $rootDirectory (".deb-stage-" + [guid]::NewGuid().ToString("N"))
 $upgradeParameters = @{ CurrentVersion = $CurrentVersion; NextVersion = $NextVersion; RootDirectory = $rootDirectory }
-$upgradeParameters["BackupStagingRelease"] = $false
 $packageSourceDirectory = $srcDirectory
 $packageOutputDirectory = $packageStagingDirectory
 $packageParameters = @{ BundleIdentifier = $BundleIdentifier; RootDirectory = $rootDirectory; OutputDirectory = $packageOutputDirectory; PublishDirectory = (Join-Path $rootDirectory "StagingRelease"); SourceDirectory = $packageSourceDirectory }
@@ -104,7 +103,6 @@ $upgradeParameters.AfterBaselineCommit = {
 }
 try {
 	& $upgradeScript @upgradeParameters
-	Backup-StagingRelease -StagingDirectory (Join-Path $rootDirectory "StagingRelease") -Version $NextVersion
 } finally {
 	if (Test-Path -LiteralPath $packageStagingDirectory) { Remove-Item -LiteralPath $packageStagingDirectory -Recurse -Force -ErrorAction Continue }
 }

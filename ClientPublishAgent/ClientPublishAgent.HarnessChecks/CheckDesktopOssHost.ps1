@@ -5,6 +5,11 @@ $configDirectory = Join-Path $root "win-package"
 New-Item -ItemType Directory -Path $configDirectory -Force | Out-Null
 try {
 	Copy-Item -LiteralPath (Join-Path $scripts "publish-root-config.ps1") -Destination $root
+	Set-Content -LiteralPath (Join-Path $root 'publish-upgrade-archive.ps1') -Value @'
+param($RootDirectory,$RuntimeIdentifier,$CurrentVersion,$NextVersion)
+if (!(Test-Path (Join-Path $RootDirectory "OutputPatchPackage/patch_v${CurrentVersion}_to_v${NextVersion}.zip"))) { throw 'Unexpected upload' }
+Add-Content (Join-Path $RootDirectory 'uploads') "$RuntimeIdentifier-$NextVersion.zip"
+'@
 	. (Join-Path $root "publish-root-config.ps1")
 	function Assert-OssHistory {
 		param([string]$Output, [string]$UpgradeScript, [hashtable]$Parameters)
@@ -15,6 +20,9 @@ try {
 		Set-Content -LiteralPath (Join-Path $Output "StagingRelease/sample.txt") -Value "newer"
 		& $UpgradeScript -CurrentVersion 1.0.1 -NextVersion 1.0.2 -RootDirectory $Output -BackupStagingRelease $false @Parameters
 		$history = [IO.File]::ReadAllText($feed) | ConvertFrom-Json -NoEnumerate
+		$uploads = Get-Content -LiteralPath (Join-Path $Output 'uploads')
+		$rid = if ($IsWindows) { 'win-x64' } else { 'linux-x64' }
+		if (($uploads -join ',') -cne "$rid-1.0.1.zip,$rid-1.0.2.zip") { throw 'Missing or duplicate upload' }
 		if ($history.Count -ne 2 -or ($history.Version -join ',') -cne '1.0.1,1.0.2' -or
 			$history[0].Hash -cne $first[0].Hash -or -not (Test-Path -LiteralPath (Join-Path $patch 'patch_v1.0.0_to_v1.0.1.zip') -PathType Leaf)) {
 			throw "OSS 升级清单未保留历史记录和历史差分包。"
@@ -58,6 +66,13 @@ try {
 		$ossConfig = Get-Content -LiteralPath (Join-Path $patch "oss_config.json") -Raw
 		if (-not $ossConfig.Contains("https://updates.example.test/custom/win-x64")) { throw "升级配置未包含用户指定的地址：$ossConfig" }
 		Assert-OssHistory -Output $output -UpgradeScript (Join-Path $configDirectory "upgrade-win-x64.ps1") -Parameters @{}
+		Copy-Item -LiteralPath (Join-Path $scripts 'win-package/publish-upgrade-package-win-x64.ps1') -Destination $configDirectory
+		Set-Content -LiteralPath (Join-Path $configDirectory 'publish-win-x64.ps1') -Value 'param($RootDirectory) Set-Content (Join-Path $RootDirectory "StagingRelease/sample.txt") "next"'
+		& (Join-Path $configDirectory 'publish-upgrade-package-win-x64.ps1') -CurrentVersion 1.0.2 -NextVersion 1.0.3 -RootDirectory $output -PackageType upgrade
+		$requests = @(Get-Content (Join-Path $output 'uploads'))
+		if ($requests.Count -ne 3 -or $requests[-1] -cne 'win-x64-1.0.3.zip' -or !(Test-Path (Join-Path $output 'back_1.0.3'))) {
+			throw 'Combined Windows wrapper failed to upload after commit'
+		}
 	}
 	if ($IsLinux -and [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq [System.Runtime.InteropServices.Architecture]::X64) {
 		$linux = Join-Path $root "linux-package"

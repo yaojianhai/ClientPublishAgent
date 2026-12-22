@@ -1,16 +1,14 @@
-macOS 升级差分工具
-==================
+macOS 正式分发
+==============
 
-- x64/GeneralUpdate.Tools.Cmd：Intel Mac（x86_64）。
-- arm64/GeneralUpdate.Tools.Cmd：Apple Silicon 原生环境（arm64）。
+安装包和升级包均须配置 Developer ID Application 证书和 notarytool 钥匙串配置。
+应用与 DMG 均需签名、公证、装订并验证票据。公证中断时可按下方说明恢复。
+输出目录 OutputPatchPackage 包含完整应用映像 app_v旧版本_to_v新版本.dmg、
+mac_app_update.json 及可用的差分映像。发布流程将清单和本次更新文件归档成
+osx-架构-目标版本.zip，上传至 Artifactory 的 Release_local/WarrenqF1/。
+上传失败时可在手工打包界面补传，保留原有签名和票据。
 
-使用 Developer ID 和公证配置生成升级包时，发布目录 OutputPatchPackage 会包含
-app_v旧版本_to_v新版本.dmg 和 mac_app_update.json。将两者发布到对应架构目录，
-先上传 DMG，再更新 mac_app_update.json。新版 macOS 客户端根据该清单下载并验证
-整个应用包，更新时替换 .app。首次迁移需要用新版公证 DMG 安装一次，从该版本开始自动更新。
-原有 oss_config.json 只供旧版差分更新使用，迁移发布时应与新版清单区分。
-
-启用已签名应用的差分升级
+Sparkle 差分升级
 
 1. 签名打包时，如果缺少 Sparkle，脚本会下载并校验官方发行包，再解压到
    ~/Library/Application Support/WarrenqF1/Sparkle。后续复用此目录中的 bin/BinaryDelta 和 LICENSE。
@@ -18,31 +16,23 @@ app_v旧版本_to_v新版本.dmg 和 mac_app_update.json。将两者发布到对
    下载、校验或解压失败时会显示原因并继续生成全量包。
    工具的架构须覆盖目标客户端。若发行包根目录没有 LICENSE，设置 MAC_BINARY_DELTA_LICENSE 指向许可证。
    打包脚本会将工具和许可证随新应用分发。已安装的旧版升级器会先通过全量 DMG 获得新版升级器。
-2. 保留上一次实际发布的已签名 DMG 在同架构的 OutputPatchPackage；也可设置 MAC_DELTA_BASE_DMG
+2. 保留上一次实际发布的已签名 DMG 在同架构的 OutputPatchPackage。也可设置 MAC_DELTA_BASE_DMG
    指向该架构、当前版本的正式 DMG。差分以已发布产物为基准。
 3. 脚本重建新版并验证签名、公证票据。只有差分比全量 DMG 小才会写入清单的 Delta 字段。
    发布时上传完整 DMG、可选的 *.delta.dmg，再更新 HTTPS 上的 mac_app_update.json。
    未匹配基准或差分下载、验签、重建失败时，升级器会继续使用同一清单中的全量 DMG。
 
-工具随仓库提供，构建和发布时会复制到输出目录的 Scripts/Desktop/mac-package。
-升级脚本根据 uname -m 选择可在当前环境执行的工具，而不是根据目标安装包的架构选择。
-只有目标版本高于当前版本且 OldRelease 中已有上一版文件时，才需要执行差分工具。
-
-如果旧的 Rider 构建报“未找到 macOS 差分工具”，请同步包含两个工具文件的提交，
-重新构建 ClientPublishAgent.Desktop，并确认 Debug 或发布输出中存在上述两个文件。
-不要用 Windows 或 Linux 版本的差分工具替代。
-
 手工打包中的签名身份和 notarytool 配置名称会自动保存在本机用户数据目录的
-PersonalAgentPlatform/mac-signing-settings.json；未保存过时使用 APPLE_SIGNING_IDENTITY
+PersonalAgentPlatform/mac-signing-settings.json。未保存过时使用 APPLE_SIGNING_IDENTITY
 和 APPLE_NOTARY_PROFILE 环境变量作为初始值。清空输入也会保存。此文件不保存密码、
-证书私钥或 notarytool 凭据；证书和凭据仍需事先配置在 Mac 钥匙串中。
+证书私钥或 notarytool 凭据。证书和凭据仍需事先配置在 Mac 钥匙串中。
 
 公证上传使用 notarytool 的 --no-s3-acceleration，避免依赖 S3 加速端点。
 如确认该端点在当前网络不可用，可在启动打包程序之前设置环境变量
-APPLE_NOTARY_S3_ACCELERATION=1，改用 Apple 默认的 S3 加速端点；清除变量恢复默认设置。
+APPLE_NOTARY_S3_ACCELERATION=1，改用 Apple 默认的 S3 加速端点。清除变量恢复默认设置。
 切换端点前，如上次提交状态不确定，仍需先检查 history，不能自动判断是否适合重新提交。
-Mac 仍须能通过 HTTPS 访问 Apple 公证服务和 notary-submissions-prod.s3.us-west-2.amazonaws.com；
-装订票据还需要访问 Apple CloudKit。提交成功后等待阶段的暂时性网络错误会重试查询同一提交 ID；
+Mac 仍须能通过 HTTPS 访问 Apple 公证服务和 notary-submissions-prod.s3.us-west-2.amazonaws.com。
+装订票据还需要访问 Apple CloudKit。提交成功后等待阶段的暂时性网络错误会重试查询同一提交 ID。
 装订失败也会有限次数重试，之后仍会验证票据和签名。
 DMG 签好后会保存在发布根目录的 .mac-notary-<标识> 中，提交、等待或装订中断时会打印
 resume.json 的路径。继续时使用以下方式，不需要重新发布或签名：
@@ -53,7 +43,7 @@ pwsh -File ./package-mac.ps1 -ResumeDmgNotarization '/路径/.mac-notary-<标识
 只有历史查询成功且找不到对应记录时，显式添加 -RetryDmgSubmission 才会重传同一 DMG。
 如需在重传时改用 S3 加速端点，可同时设置 APPLE_NOTARY_S3_ACCELERATION=1。
 DMG 在 Apple 接受公证并通过装订和签名验证后才写入输出路径。原有同名 DMG 会保留到新包验证通过。
-独立恢复命令只生成公证后的 DMG。升级任务的 OSS 更新清单仍由原发布流程生成。
+独立恢复命令只生成公证后的 DMG。升级任务的 mac_app_update.json仍由原发布流程生成。
 
 OnlyOffice 静态资源在安装包中存放在 Contents/Resources/Addin/Office，
 Contents/MacOS/Addin/Office 为指向它的相对符号链接，原运行时路径保持不变。

@@ -19,7 +19,7 @@ internal static class PackagingFailureDiagnostics
 			signals.Add("A NuGet restore error was reported; check the local log for its code and package source.");
 		if (Match(@"\berror\s+(?:CS|NETSDK)\d{3,5}\b"))
 			signals.Add("A .NET compilation or SDK error was reported; check the local log for its code.");
-		if (Contains("未找到 macOS 差分工具") || Contains("未找到 Linux 差分工具") || Contains("Plugin script missing"))
+		if (Contains("未找到 Linux 差分工具") || Contains("Plugin script missing"))
 			signals.Add("A packaging script or platform-specific differential tool is missing.");
 		if (Contains("下载制品失败"))
 		{

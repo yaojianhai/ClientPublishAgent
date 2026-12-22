@@ -423,6 +423,11 @@ finally
                                 manual.GetVisualDescendants().OfType<Button>().Count(b => Equals(b.Content, "打开目录") && b.IsEffectivelyVisible) == 2,
                                 "shared cache and two output paths are accessible");
                             manualModel.Arm64.Failed = true;
+                            manualModel.X64.UploadPending = true;
+                            manualModel.X64.Failed = true;
+                            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                            Check(manual.GetVisualDescendants().OfType<Button>().Count(b => Equals(b.Content, "补传升级包") && b.IsEffectivelyVisible) == 1,
+                                "only the architecture pending upload offers upload-only retry");
                             manualModel.SelectFailed();
                             Check(!manualModel.X64.Selected && manualModel.Arm64.Selected, "retry only selects failed architectures");
                             manualModel.SelectedArchitecture = "arm64";
@@ -468,6 +473,30 @@ finally
 
     static async Task CheckMacSigningSettingsAsync(string root)
     {
+        foreach (var rid in new[] { "osx-arm64", "osx-x64" })
+        {
+            var request = new PluginRequest("macos-package", root, rid, "1.0.0", "1.0.1", "");
+            foreach (var (identity, profile) in new[] { ("", ""), ("id", " "), ("", "profile"), ("-", "profile") })
+            {
+                try
+                {
+                    TaskCatalog.ValidateRequest(request with { SigningIdentity = identity, NotaryKeychainProfile = profile });
+                    throw new Exception("Missing macOS signing settings accepted");
+                }
+                catch (InvalidOperationException e) when (e.Message.Contains("Developer ID Application")) { }
+            }
+            TaskCatalog.ValidateRequest(request with { SigningIdentity = "id", NotaryKeychainProfile = "profile" });
+            var folder = Path.Combine(root, rid);
+            var updates = Directory.CreateDirectory(Path.Combine(folder, "OutputPatchPackage")).FullName;
+            var old = Directory.CreateDirectory(Path.Combine(folder, "OldRelease")).FullName;
+            File.WriteAllText(Path.Combine(old, "generalupdate.manifest.json"), "legacy");
+            File.WriteAllText(Path.Combine(updates, "patch_v1.0.1_to_v1.0.2.zip"), "legacy");
+            Check(PackagingVersionReader.GetLatestPatchVersions(folder) is null, "Mac ignores the old patch and baseline");
+            var plan = DesktopReleasePlan.Create(new PluginCommand("pwsh", [], root, folder), rid, "1.0.0", "1.0.1", "upgrade");
+            Check(plan.HasUpdate && !plan.HasBaseline, "macOS always uses app bundles");
+            File.WriteAllText(Path.Combine(updates, "app_v1.0.0_to_v1.0.1.dmg"), "signed fixture");
+            Check(PackagingVersionReader.GetLatestPatchVersions(folder) == ("1.0.1", "1.0.2"), "Mac reads DMG history");
+        }
         var path = Path.Combine(root, "signing-settings", "settings.json");
         var oldIdentity = Environment.GetEnvironmentVariable("APPLE_SIGNING_IDENTITY");
         var oldProfile = Environment.GetEnvironmentVariable("APPLE_NOTARY_PROFILE");
@@ -569,13 +598,17 @@ finally
         Check(start < middle && middle < overtime && both.Estimate(At(9999)) >= overtime && overtime < 50,
             "slow stages, duplicate and stale logs cannot consume later work or regress progress");
         both.Advance("校验并备份", At(10000));
+        var beforeArchive = both.Estimate(At(10000));
+        both.Advance("压缩升级文件", At(10001));
+        both.Advance("上传升级包", At(10004));
+        Check(both.Estimate(At(10004)) > beforeArchive && both.Estimate(At(10004)) < 100, "upload follows backup and gates success");
         Check(both.Estimate(At(20000)) == 99 && !Directory.EnumerateFiles(directory).Any(),
             "even a long wait cannot indicate success or train timings before verification");
         var retry = Create(full, resume: true);
         retry.Advance("校验上次编译结果", At(1));
         retry.Advance("生成安装包", At(4));
         Check(retry.Estimate(At(4)) > middle && retry.Estimate(At(4)) < 99, "retry advances past reused builds");
-        var mac = Create(upgrade with { Runtime = "osx-arm64", SignedMac = true }, resume: true);
+        var mac = Create(upgrade with { Runtime = "osx-arm64" }, resume: true);
         mac.Advance("等待 DMG 公证", At(1));
         Check(mac.Estimate(At(1)) < 5 && mac.Estimate(At(10000)) < 90, "notary resume omits compilation and reserves upgrade work");
         using var log = new PackagingRunLog(root, "timed");
@@ -679,21 +712,26 @@ finally
         }
         var x64 = Make("win-x64", "1.0.1");
         var arm64 = Make("win-arm64", "1.0.2");
-        var firstPlan = DesktopReleasePlan.Create(x64, "win-x64", "1.0.1", "1.0.3", "upgrade", false);
+        var firstPlan = DesktopReleasePlan.Create(x64, "win-x64", "1.0.1", "1.0.3", "upgrade");
         CheckPackagingProgress(firstPlan, root);
         try { firstPlan.Verify(new CollectingProgress()); throw new Exception("missing baseline was accepted"); }
         catch (InvalidDataException) { }
         var history = Directory.CreateDirectory(Path.Combine(output, "OutputPatchPackage"));
         File.WriteAllText(Path.Combine(history.FullName, "oss_config.json"), "[]");
-        try { DesktopReleasePlan.Create(x64, "win-x64", "1.0.1", "1.0.3", "upgrade", false); throw new Exception("lost baseline was treated as first publish"); }
+        try { DesktopReleasePlan.Create(x64, "win-x64", "1.0.1", "1.0.3", "upgrade"); throw new Exception("lost baseline was treated as first publish"); }
         catch (InvalidOperationException) { }
         var baseline = Directory.CreateDirectory(Path.Combine(output, "OldRelease"));
         File.WriteAllText(Path.Combine(baseline.FullName, "generalupdate.manifest.json"), """{"clientVersion":"1.0.3"}""");
         Check(firstPlan.Verify(new CollectingProgress()).Contains("未生成差分包") &&
             PackagingVersionReader.GetLatestPatchVersions(output) == ("1.0.3", "1.0.4"), "first run reports baseline only and advances versions");
-        try { DesktopReleasePlan.Create(x64, "win-x64", "1.0.1", "1.0.4", "upgrade", false); throw new Exception("wrong baseline was accepted"); }
+        try { DesktopReleasePlan.Create(x64, "win-x64", "1.0.1", "1.0.4", "upgrade"); throw new Exception("wrong baseline was accepted"); }
         catch (InvalidOperationException) { }
-        var missingPatch = DesktopReleasePlan.Create(x64, "win-x64", "1.0.3", "1.0.4", "upgrade", false);
+        var missingPatch = DesktopReleasePlan.Create(x64, "win-x64", "1.0.3", "1.0.4", "upgrade");
+        var marker = Path.Combine(history.FullName, ".win-x64.upload.json");
+        File.WriteAllText(marker, "{}");
+        try { DesktopReleasePlan.Create(x64, "win-x64", "1.0.3", "1.0.4", "upgrade"); throw new Exception("pending upload allowed a new release"); }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("补传升级包")) { }
+        File.Delete(marker);
         try { missingPatch.Verify(new CollectingProgress()); throw new Exception("missing patch was accepted"); }
         catch (InvalidDataException) { }
         var runner = new PowerShellTaskRunner();
@@ -801,7 +839,8 @@ finally
             await CheckVersionsAsync("1.0.0", "1.0.0", "manual packaging defaults when patch directory is empty");
             await File.WriteAllTextAsync(Path.Combine(patchDirectory, "unrecognized.zip"), "");
             await CheckVersionsAsync("1.0.0", "1.0.0", "manual packaging defaults when no filename contains a version");
-            await File.WriteAllTextAsync(Path.Combine(patchDirectory, "patch_v1.0.98_to_v1.0.99.zip"), "");
+            await File.WriteAllTextAsync(Path.Combine(patchDirectory, TaskCatalog.Host == NativeHost.MacOS
+                ? "app_v1.0.98_to_v1.0.99.dmg" : "patch_v1.0.98_to_v1.0.99.zip"), "");
             await CheckVersionsAsync("1.0.99", "1.1.0", "manual packaging preserves historical version reading and carry");
         }
         finally
@@ -881,6 +920,7 @@ finally
         var sharedCache = Path.Combine(root, "agent-output", "OpenClaw");
         Directory.CreateDirectory(win);
         Directory.CreateDirectory(source);
+        await File.WriteAllTextAsync(Path.Combine(scripts, "publish-upgrade-archive.ps1"), "", token);
         await File.WriteAllTextAsync(Path.Combine(scripts, "publish-root-config.ps1"), "", token);
         await File.WriteAllTextAsync(Path.Combine(scripts, "publish-openclaw.ps1"), "", token);
         await File.WriteAllTextAsync(Path.Combine(win, "publish-config.json"), JsonSerializer.Serialize(new { RootDirectory = outputRoot, OssHost = "https://example.test/updates" }), token);
@@ -901,7 +941,8 @@ finally
         Check(approval.Details.Contains("当前版本：1.0.0") && approval.Details.Contains("下次版本：1.0.1") &&
             approval.Details.Contains("OpenClaw：使用缓存") && approval.Details.Contains("node_modules：使用缓存") &&
             approval.Details.Contains("Native AOT：关闭") && approval.Details.Contains("https://example.test/updates/win-x64") &&
-            approval.Details.Contains(sharedCache), "skill uses shared configuration, initial versions and cached artifacts by default");
+            approval.Details.Contains("Release_local/WarrenqF1/") && approval.Details.Contains(sharedCache),
+            "skill shows the upload destination, shared configuration, initial versions and cached artifacts by default");
         Check(!File.Exists(resultFile), "skill does not execute before approval");
         Check(model.Requests.Last().Contains("publish_latest_desktop_packages"), "built-in skill is exposed to the model");
         model.EnqueueText("done");

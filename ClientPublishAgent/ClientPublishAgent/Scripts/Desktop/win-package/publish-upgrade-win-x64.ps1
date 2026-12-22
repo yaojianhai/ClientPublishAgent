@@ -30,7 +30,8 @@ if ($LASTEXITCODE -ne 0) {
 	throw "Windows 发布失败，退出代码：$LASTEXITCODE"
 }
 
-& $upgradeScript @upgradeParameters
+$upload = $null
+& $upgradeScript @upgradeParameters -DeferredUpload ([ref]$upload)
 if ($LASTEXITCODE -ne 0) {
 	throw "Windows 升级处理失败，退出代码：$LASTEXITCODE"
 }
@@ -43,3 +44,4 @@ $manifest = Get-Content -LiteralPath $manifestFile -Raw | ConvertFrom-Json -Erro
 $clientVersion = ([string]$manifest.clientVersion).Trim()
 if ([string]::IsNullOrWhiteSpace($clientVersion)) { throw "升级发布清单未包含有效的 clientVersion：$manifestFile" }
 Backup-StagingRelease -StagingDirectory $stagingDirectory -Version $clientVersion
+if ($upload) { & (Join-Path (Split-Path $PSScriptRoot) 'publish-upgrade-archive.ps1') @upload }

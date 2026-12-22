@@ -27,6 +27,7 @@ public partial class ManualPackageTarget(string architecture) : ViewModelBase
     public partial double Progress { get; set; }
     public string ProgressLabel => Progress >= 100 ? "100%" : Progress == 0 ? "0%" : $"约 {Progress:0.#}%";
     [ObservableProperty] public partial bool Failed { get; set; }
+    [ObservableProperty] public partial bool UploadPending { get; set; }
     [ObservableProperty] public partial string OutputPath { get; set; } = "";
     [ObservableProperty] public partial bool Selected { get; set; }
     [ObservableProperty] public partial string CurrentVersion { get; set; } = "1.0.0";
@@ -164,6 +165,7 @@ public partial class MainViewModel : ViewModelBase
                 var (plugin, runtime) = GetPluginSelection(target);
                 var root = TaskCatalog.GetDesktopOutputRoot(plugin, DesktopScriptsDirectory, runtime);
                 target.OutputPath = root;
+                target.UploadPending = DesktopReleasePlan.UploadPending(root, runtime);
                 var versions = PackagingVersionReader.GetLatestPatchVersions(root);
                 target.CurrentVersion = versions?.CurrentVersion ?? "1.0.0";
                 target.NextVersion = versions?.NextVersion ?? "1.0.0";
@@ -192,14 +194,14 @@ public partial class MainViewModel : ViewModelBase
         if (_resume && !IsBatch && TaskCatalog.Host is NativeHost.Windows or NativeHost.MacOS)
             command = command with { Arguments = [.. command.Arguments, "-ResumeFailed"] };
         target.OutputPath = command.OutputRoot;
-        return DesktopReleasePlan.Create(command, runtime, current.ToString(), next.ToString(), type,
-            IsMacOSSelected && !string.IsNullOrWhiteSpace(SigningIdentity));
+        return DesktopReleasePlan.Create(command, runtime, current.ToString(), next.ToString(), type);
     }
 
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(150) };
     private readonly Stopwatch _watch = new();
     private PackagingRunLog? _runLog;
     private bool _resume;
+    private ManualPackageTarget? _uploadTarget;
     public string[] LogFilters { get; } = ["全部日志", "x64", "arm64", "仅错误"];
     [ObservableProperty] public partial string LogFilter { get; set; } = "全部日志";
     [ObservableProperty] public partial string Elapsed { get; set; } = "00:00";
@@ -245,19 +247,44 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
-    public async Task RunAfterConfirmationAsync(bool resume = false)
+    public async Task RunAfterConfirmationAsync(bool resume = false, ManualPackageTarget? upload = null)
     {
         if (IsRunning) return;
         IsConfirmed = true;
         _resume = resume;
+        _uploadTarget = upload;
         try { await RunCommand.ExecuteAsync(null); }
-        finally { IsConfirmed = false; _resume = false; }
+        finally { IsConfirmed = false; _resume = false; _uploadTarget = null; }
     }
 
     public void SelectFailed()
     {
-        X64.Selected = X64.Failed;
-        Arm64.Selected = Arm64.Failed;
+        X64.Selected = X64.Failed && !X64.UploadPending;
+        Arm64.Selected = Arm64.Failed && !Arm64.UploadPending;
+    }
+
+    private async Task RetryUploadAsync(ManualPackageTarget target, CancellationToken token)
+    {
+        var (_, runtime) = GetPluginSelection(target);
+        var args = new List<string> { "-NoProfile", "-NonInteractive" };
+        if (OperatingSystem.IsWindows()) args.AddRange(["-ExecutionPolicy", "Bypass"]);
+        args.AddRange(["-File", Path.Combine(DesktopScriptsDirectory, "publish-upgrade-archive.ps1"),
+            "-Retry", "-RuntimeIdentifier", runtime, "-RootDirectory", target.OutputPath]);
+        _runLog!.Track(target.Architecture, new PackagingProgress(runtime, LogFolder));
+        Status = $"正在补传 {runtime} 升级包";
+        var code = await _runner.RunProcessAsync(PowerShellTaskRunner.ResolvePowerShell(), args,
+            DesktopScriptsDirectory, _runLog, token, logPrefix: target.Architecture);
+        if (code != 0 || DesktopReleasePlan.UploadPending(target.OutputPath, runtime))
+            throw new InvalidOperationException($"{runtime} 补传未完成，请查看日志。");
+        target.Busy = false;
+        target.Progress = 100;
+        _runLog.SaveVerified(target.Architecture);
+        Status = target.Stage = $"{runtime} 升级包已补传";
+        if (PackagingVersionReader.GetLatestPatchVersions(target.OutputPath) is { } versions)
+        {
+            target.CurrentVersion = versions.CurrentVersion;
+            target.NextVersion = versions.NextVersion;
+        }
     }
 
     private void Finish(ManualPackageTarget target, DesktopReleasePlan plan, int code)
@@ -272,7 +299,7 @@ public partial class MainViewModel : ViewModelBase
             _runLog!.SaveVerified(target.Architecture);
             target.Stage = $"{plan.Next} · {details} · {_watch.Elapsed:mm\\:ss}";
             target.Failed = false;
-            if (plan.Type != "installer" && (plan.Current != plan.Next || !plan.SignedMac))
+            if (plan.Type != "installer" && (plan.Current != plan.Next || !plan.IsMacOS))
             {
                 target.CurrentVersion = plan.Next;
                 try { target.NextVersion = PackagingVersionReader.IncrementVersion(plan.Next); }
@@ -292,7 +319,7 @@ public partial class MainViewModel : ViewModelBase
     {
         if (IsRunning) return;
         if (!IsConfirmed || !HasSelection) { Status = "请选择架构并确认发布目录及备份。"; return; }
-        var targets = new[] { X64, Arm64 }.Where(t => t.Selected).ToArray();
+        var targets = _uploadTarget is { } single ? new[] { single } : new[] { X64, Arm64 }.Where(t => t.Selected).ToArray();
         IsRunning = true;
         CanRetry = false;
         IsConfirmed = false;
@@ -307,16 +334,21 @@ public partial class MainViewModel : ViewModelBase
             target.Progress = 0;
             target.Failed = false;
             target.Busy = true;
-            target.Stage = "检查打包配置";
-            AppendLog($"[{target.Architecture}] {SelectedReleaseType} · {target.CurrentVersion} → {target.NextVersion} · AOT {PublishAot}");
+            target.Stage = _uploadTarget is null ? "检查打包配置" : "检查待上传文件";
+            AppendLog(_uploadTarget is null ? $"[{target.Architecture}] {SelectedReleaseType} · {target.CurrentVersion} → {target.NextVersion} · AOT {PublishAot}"
+                : $"[{target.Architecture}] 补传升级包");
         }
         try
         {
-            if (IsMacOSSelected && string.IsNullOrWhiteSpace(SigningIdentity) != string.IsNullOrWhiteSpace(NotaryKeychainProfile))
-                throw new InvalidOperationException("macOS 分发需同时填写签名身份和公证配置，或两项都留空生成测试包。");
-            var source = _resume && IsMacOSSelected ? "" : SourceDirectory;
             _cancellation = new CancellationTokenSource();
             var token = _cancellation.Token;
+            if (_uploadTarget is not null)
+            {
+                await RetryUploadAsync(_uploadTarget, token);
+                return;
+            }
+            if (IsMacOSSelected) TaskCatalog.ValidateMacSigning(SigningIdentity, NotaryKeychainProfile);
+            var source = _resume && IsMacOSSelected ? "" : SourceDirectory;
             if (!(_resume && IsMacOSSelected))
             {
                 PackagingPathProvider.ResolveRepositoryRoot(source);
@@ -375,12 +407,18 @@ public partial class MainViewModel : ViewModelBase
             _timer.Stop();
             _cancellation?.Dispose();
             _cancellation = null;
+            foreach (var target in targets)
+            {
+                target.UploadPending = DesktopReleasePlan.UploadPending(target.OutputPath, GetPluginSelection(target).Runtime);
+                if (target.UploadPending && target.Failed) target.Stage = "升级包待补传 · " + target.Stage;
+            }
+            if (targets.Any(t => t.UploadPending && t.Failed)) Status += " 请点击对应架构的“补传升级包”，无需重新打包。";
             AppendLog($"{Status} · 耗时 {_watch.Elapsed:hh\\:mm\\:ss}");
             UpdateDisplay(true);
             _runLog.Dispose();
             if (_runLog.Warning is { } warning) Status += " · " + warning;
             IsRunning = false;
-            CanRetry = X64.Failed || Arm64.Failed;
+            CanRetry = (X64.Failed && !X64.UploadPending) || (Arm64.Failed && !Arm64.UploadPending);
             UpdateCache();
         }
     }

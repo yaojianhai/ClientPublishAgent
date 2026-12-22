@@ -43,13 +43,15 @@
                     </StackPanel>
                     <TextBlock Text="发布类型" FontWeight="SemiBold" />
                     <ComboBox ItemsSource="{Binding ReleaseTypes}" SelectedItem="{Binding SelectedReleaseType}" HorizontalAlignment="Stretch" />
+                    <TextBlock Text="生成升级包后自动压缩并上传至 Artifactory。" FontSize="13" Opacity="0.8"
+                               ToolTip.Tip="Release_local/WarrenqF1/ · 使用 ARTIFACTORY_API_TOKEN。首次建立基线和仅生成安装包时跳过。" />
                     <CheckBox IsChecked="{Binding PublishAot}" Content="使用 Native AOT 发布（默认开启）" />
-                    <TextBlock Text="macOS Developer ID Application 签名身份（可选）" FontWeight="SemiBold" IsVisible="{Binding IsMacOSSelected}" />
+                    <TextBlock Text="Developer ID Application 签名身份（必填）" FontWeight="SemiBold" IsVisible="{Binding IsMacOSSelected}" />
                     <TextBox Text="{Binding SigningIdentity}" PlaceholderText="Developer ID Application: 团队名称 (TEAMID)" IsVisible="{Binding IsMacOSSelected}" />
-                    <TextBlock Text="notarytool 钥匙串配置名称" FontWeight="SemiBold" IsVisible="{Binding IsMacOSSelected}" />
+                    <TextBlock Text="notarytool 钥匙串配置名称（必填）" FontWeight="SemiBold" IsVisible="{Binding IsMacOSSelected}" />
                     <TextBox Text="{Binding NotaryKeychainProfile}" PlaceholderText="例如 WarrenqF1-notary" IsVisible="{Binding IsMacOSSelected}" />
                     <TextBlock Text="{Binding SigningSettingsStatus}" TextWrapping="Wrap" IsVisible="{Binding IsMacOSSelected}" />
-                    <TextBlock Text="需在 Mac 钥匙串预先安装 Developer ID Application 证书，并用 xcrun notarytool store-credentials 创建配置。填写配置名称，不要填写 Apple ID 密码。两项都填写后会签名 app、提交公证、装订 app 票据，再签名、公证并装订 DMG；两项都留空则生成未签名测试包。" TextWrapping="Wrap" IsVisible="{Binding IsMacOSSelected}" />
+                    <TextBlock Text="请在 Mac 钥匙串安装证书，用 xcrun notarytool store-credentials 创建配置。这里只填写配置名称。应用和 DMG 均会签名、公证并验证票据。" TextWrapping="Wrap" IsVisible="{Binding IsMacOSSelected}" />
                     <Button IsVisible="{Binding IsMacOSSelected}" Content="继续公证" Tag="notary" Click="RunTaskClicked" ToolTip.Tip="单选架构并填写原版本，继续未完成的 DMG 公证" />
                     <Button Content="{Binding RunLabel}" IsEnabled="{Binding HasSelection}" Click="RunTaskClicked" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
                 </StackPanel>
@@ -65,7 +67,11 @@
                         <TextBlock Grid.Column="1" Text="{Binding X64.Stage}" TextWrapping="Wrap" VerticalAlignment="Center" />
                         <TextBlock Grid.Column="2" Text="{Binding X64.ProgressLabel}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="6,0"
                                    ToolTip.Tip="根据实际阶段和本机历史耗时估算，产物校验通过后显示 100%。" />
-                        <Button Grid.Column="3" Content="打开目录" Padding="8,4" Tag="{Binding X64.OutputPath}" Click="OpenPath" />
+                        <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6">
+                            <Button Content="补传升级包" IsVisible="{Binding X64.UploadPending}" IsEnabled="{Binding !IsRunning}"
+                                    Padding="8,4" Tag="upload-X64" Click="RunTaskClicked" />
+                            <Button Content="打开目录" Padding="8,4" Tag="{Binding X64.OutputPath}" Click="OpenPath" />
+                        </StackPanel>
                         <ProgressBar x:Name="X64Progress" Grid.Row="1" Grid.ColumnSpan="4" Value="{Binding X64.Progress, Mode=OneWay}"
                                      Maximum="100" Height="6" Margin="0,6,0,0" CornerRadius="3" />
                     </Grid>
@@ -76,7 +82,11 @@
                         <TextBlock Grid.Column="1" Text="{Binding Arm64.Stage}" TextWrapping="Wrap" VerticalAlignment="Center" />
                         <TextBlock Grid.Column="2" Text="{Binding Arm64.ProgressLabel}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="6,0"
                                    ToolTip.Tip="根据实际阶段和本机历史耗时估算，产物校验通过后显示 100%。" />
-                        <Button Grid.Column="3" Content="打开目录" Padding="8,4" Tag="{Binding Arm64.OutputPath}" Click="OpenPath" />
+                        <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6">
+                            <Button Content="补传升级包" IsVisible="{Binding Arm64.UploadPending}" IsEnabled="{Binding !IsRunning}"
+                                    Padding="8,4" Tag="upload-Arm64" Click="RunTaskClicked" />
+                            <Button Content="打开目录" Padding="8,4" Tag="{Binding Arm64.OutputPath}" Click="OpenPath" />
+                        </StackPanel>
                         <ProgressBar x:Name="Arm64Progress" Grid.Row="1" Grid.ColumnSpan="4" Value="{Binding Arm64.Progress, Mode=OneWay}"
                                      Maximum="100" Height="6" Margin="0,6,0,0" CornerRadius="3" />
                     </Grid>

@@ -329,19 +329,9 @@ if ($ResumeDmgNotarization) {
 }
 if ($RetryDmgSubmission) { throw '-RetryDmgSubmission 只能与 -ResumeDmgNotarization 一起使用。' }
 
-$hasSigningIdentity = -not [string]::IsNullOrWhiteSpace($SigningIdentity)
-$hasNotaryKeychainProfile = -not [string]::IsNullOrWhiteSpace($NotaryKeychainProfile)
-if ($hasSigningIdentity -ne $hasNotaryKeychainProfile) {
-	throw "macOS 完整分发要求同时提供 Developer ID 签名身份和 notarytool 钥匙串配置名称；两项都留空时生成未签名测试包。"
-}
-
-foreach ($command in "uname", "chmod", "hdiutil", "lipo", "xattr", "ln", "SetFile", "ditto", "xcrun") {
+Assert-MacDistributionSettings $SigningIdentity $NotaryKeychainProfile
+foreach ($command in "uname", "chmod", "hdiutil", "lipo", "xattr", "ln", "SetFile", "ditto", "xcrun", "codesign", "file") {
 	Test-RequiredCommand -Name $command
-}
-if ($hasSigningIdentity) {
-	foreach ($command in "codesign", "file") {
-		Test-RequiredCommand -Name $command
-	}
 }
 
 if ([string]::IsNullOrWhiteSpace($RuntimeIdentifier)) {
@@ -432,27 +422,25 @@ try {
 		Copy-Item -Destination $macOsDirectory -Recurse -Force
 	Move-MacOfficeResources -MacOsDirectory $macOsDirectory -ResourcesDirectory $resourcesDirectory
 	Move-MacAiResources -MacOsDirectory $macOsDirectory -ResourcesDirectory $resourcesDirectory
-	if ($hasSigningIdentity) {
-		Move-MacPublishedResources -MacOsDirectory $macOsDirectory -ResourcesDirectory $resourcesDirectory
-		$deltaToolPath = Initialize-MacBinaryDeltaTool
-		if ($deltaToolPath) {
-			$tool = (Get-Item -LiteralPath $deltaToolPath -ErrorAction Stop).FullName
-			$license = $env:MAC_BINARY_DELTA_LICENSE
-			if ([string]::IsNullOrWhiteSpace($license)) {
-				$license = Join-Path (Split-Path -Parent (Split-Path -Parent $tool)) 'LICENSE'
-			}
-			if (-not (Test-Path -LiteralPath $license -PathType Leaf)) {
-				throw '找不到 BinaryDelta 的许可证文件，请设置 MAC_BINARY_DELTA_LICENSE。'
-			}
-			$architectures = (& lipo -archs $tool).Trim() -split '\s+'
-			if ($LASTEXITCODE -ne 0 -or $architectures -notcontains $expectedArchitecture) {
-				throw "BinaryDelta 不支持目标架构 $expectedArchitecture：$tool"
-			}
-			$bundledTool = Join-Path $macOsDirectory 'update/BinaryDelta'
-			Copy-Item -LiteralPath $tool -Destination $bundledTool
-			Set-ExecutablePermission -Path $bundledTool
-			Copy-Item -LiteralPath $license -Destination (Join-Path $resourcesDirectory 'BinaryDelta-LICENSE.txt')
+	Move-MacPublishedResources -MacOsDirectory $macOsDirectory -ResourcesDirectory $resourcesDirectory
+	$deltaToolPath = Initialize-MacBinaryDeltaTool
+	if ($deltaToolPath) {
+		$tool = (Get-Item -LiteralPath $deltaToolPath -ErrorAction Stop).FullName
+		$license = $env:MAC_BINARY_DELTA_LICENSE
+		if ([string]::IsNullOrWhiteSpace($license)) {
+			$license = Join-Path (Split-Path -Parent (Split-Path -Parent $tool)) 'LICENSE'
 		}
+		if (-not (Test-Path -LiteralPath $license -PathType Leaf)) {
+			throw '找不到 BinaryDelta 的许可证文件，请设置 MAC_BINARY_DELTA_LICENSE。'
+		}
+		$architectures = (& lipo -archs $tool).Trim() -split '\s+'
+		if ($LASTEXITCODE -ne 0 -or $architectures -notcontains $expectedArchitecture) {
+			throw "BinaryDelta 不支持目标架构 $expectedArchitecture：$tool"
+		}
+		$bundledTool = Join-Path $macOsDirectory 'update/BinaryDelta'
+		Copy-Item -LiteralPath $tool -Destination $bundledTool
+		Set-ExecutablePermission -Path $bundledTool
+		Copy-Item -LiteralPath $license -Destination (Join-Path $resourcesDirectory 'BinaryDelta-LICENSE.txt')
 	}
 	Copy-Item -LiteralPath $iconFile -Destination (Join-Path $resourcesDirectory "warrenq.icns") -Force
 
@@ -512,19 +500,17 @@ try {
 
 	Invoke-NativeCommand -Name "xattr" -Arguments @("-cr", $appBundle)
 
-	if ($hasSigningIdentity) {
-		Write-Host '[阶段] 签名 macOS 应用'
-		Write-Host "使用 Developer ID 身份签名 macOS 应用：$SigningIdentity"
-		Sign-OwnMacCode -MacOsDirectory $macOsDirectory -AppBundle $appBundle -Identity $SigningIdentity -Architecture $expectedArchitecture
-		Invoke-NativeCommand -Name "codesign" -Arguments @("--verify", "--deep", "--strict", $appBundle)
+	Write-Host '[阶段] 签名 macOS 应用'
+	Write-Host "使用 Developer ID 身份签名 macOS 应用：$SigningIdentity"
+	Sign-OwnMacCode -MacOsDirectory $macOsDirectory -AppBundle $appBundle -Identity $SigningIdentity -Architecture $expectedArchitecture
+	Invoke-NativeCommand -Name "codesign" -Arguments @("--verify", "--deep", "--strict", $appBundle)
 
-		$notarizationArchive = Join-Path $stagingDirectory "${applicationName}-notarization.zip"
-		Invoke-NativeCommand -Name "ditto" -Arguments @("-c", "-k", "--keepParent", $appBundle, $notarizationArchive)
-		Submit-ForNotarization -Path $notarizationArchive -Description "macOS 应用"
-		Invoke-StapleWithRetry -Path $appBundle
-		Invoke-NativeCommand -Name "xcrun" -Arguments @("stapler", "validate", $appBundle)
-		Invoke-NativeCommand -Name "codesign" -Arguments @("--verify", "--deep", "--strict", $appBundle)
-	}
+	$notarizationArchive = Join-Path $stagingDirectory "${applicationName}-notarization.zip"
+	Invoke-NativeCommand -Name "ditto" -Arguments @("-c", "-k", "--keepParent", $appBundle, $notarizationArchive)
+	Submit-ForNotarization -Path $notarizationArchive -Description "macOS 应用"
+	Invoke-StapleWithRetry -Path $appBundle
+	Invoke-NativeCommand -Name "xcrun" -Arguments @("stapler", "validate", $appBundle)
+	Invoke-NativeCommand -Name "codesign" -Arguments @("--verify", "--deep", "--strict", $appBundle)
 
 	Invoke-NativeCommand -Name "ditto" -Arguments @($appBundle, (Join-Path $dmgContentsDirectory "$applicationName.app"))
 	Invoke-NativeCommand -Name "ln" -Arguments @("-s", "/Applications", (Join-Path $dmgContentsDirectory "Applications"))
@@ -550,18 +536,14 @@ try {
 		}
 	}
 	Invoke-NativeCommand -Name "hdiutil" -Arguments @("convert", $writableDmgFile, "-format", "UDZO", "-o", $pendingDmgFile)
-	if (-not [string]::IsNullOrWhiteSpace($SigningIdentity)) {
-		$diskImageIdentifier = "$BundleIdentifier.dmg"
-		Write-Host "使用 Developer ID 身份签名 DMG：$SigningIdentity"
-		Invoke-NativeCommand -Name "codesign" -Arguments @("--force", "--timestamp", "--sign", $SigningIdentity, "--identifier", $diskImageIdentifier, $pendingDmgFile)
-		Invoke-NativeCommand -Name "codesign" -Arguments @("--verify", "--strict", $pendingDmgFile)
-		Write-Host '[阶段] 等待 DMG 公证'
-		. (Join-Path (Split-Path -Parent $PSScriptRoot) 'publish-openclaw.ps1')
-		$checkpointPath = New-MacDmgNotaryCheckpoint -DmgPath $pendingDmgFile -RootDirectory $RootDirectory -Profile $NotaryKeychainProfile -Identity $SigningIdentity -Bundle $BundleIdentifier -StagingHash (Get-OpenClawTreeHash $PublishDirectory)
-		Complete-MacDmgNotarization -CheckpointPath $checkpointPath -OutputDirectory $OutputDirectory
-		return
-	}
-	Move-Item -LiteralPath $pendingDmgFile -Destination $dmgFile -Force
+	$diskImageIdentifier = "$BundleIdentifier.dmg"
+	Write-Host "使用 Developer ID 身份签名 DMG：$SigningIdentity"
+	Invoke-NativeCommand -Name "codesign" -Arguments @("--force", "--timestamp", "--sign", $SigningIdentity, "--identifier", $diskImageIdentifier, $pendingDmgFile)
+	Invoke-NativeCommand -Name "codesign" -Arguments @("--verify", "--strict", $pendingDmgFile)
+	Write-Host '[阶段] 等待 DMG 公证'
+	. (Join-Path (Split-Path -Parent $PSScriptRoot) 'publish-openclaw.ps1')
+	$checkpointPath = New-MacDmgNotaryCheckpoint -DmgPath $pendingDmgFile -RootDirectory $RootDirectory -Profile $NotaryKeychainProfile -Identity $SigningIdentity -Bundle $BundleIdentifier -StagingHash (Get-OpenClawTreeHash $PublishDirectory)
+	Complete-MacDmgNotarization -CheckpointPath $checkpointPath -OutputDirectory $OutputDirectory
 }
 finally {
 	if ($dmgAttached) {

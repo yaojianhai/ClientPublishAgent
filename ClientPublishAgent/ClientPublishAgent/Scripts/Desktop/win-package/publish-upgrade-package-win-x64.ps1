@@ -49,7 +49,8 @@ try {
 		& $publishScript @publishParameters
 	} else { Write-Host '源码、依赖及暂存文件校验一致，跳过重新编译。' }
 	try {
-		& $upgradeScript -CurrentVersion $CurrentVersion -NextVersion $NextVersion -RuntimeIdentifier $RuntimeIdentifier -RootDirectory $RootDirectory -PackageType $PackageType -OssHost $OssHost
+		$upload = $null
+		& $upgradeScript -CurrentVersion $CurrentVersion -NextVersion $NextVersion -RuntimeIdentifier $RuntimeIdentifier -RootDirectory $RootDirectory -PackageType $PackageType -OssHost $OssHost -DeferredUpload ([ref]$upload)
 	} catch {
 		$failure = $_
 		try { Save-WindowsRetry $checkpoint $options $SourceDirectory $stagingDirectory }
@@ -57,4 +58,5 @@ try {
 		throw $failure
 	}
 	if ([IO.File]::Exists($checkpoint)) { Remove-Item -LiteralPath $checkpoint -Force -ErrorAction Continue }
+	if ($upload) { & (Join-Path (Split-Path $PSScriptRoot) 'publish-upgrade-archive.ps1') @upload }
 } finally { $runLock.Dispose() }

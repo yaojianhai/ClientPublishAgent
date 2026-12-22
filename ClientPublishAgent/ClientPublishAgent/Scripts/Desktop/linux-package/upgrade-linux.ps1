@@ -38,6 +38,7 @@ $RootDirectory = [System.IO.Path]::GetFullPath($RootDirectory)
 $stagingDirectory = Join-Path $RootDirectory "StagingRelease"
 $oldDirectory = Join-Path $RootDirectory "OldRelease"
 $patchOutputDirectory = Join-Path $RootDirectory "OutputPatchPackage"
+if ($shouldGenerateUpgradePackage) { Assert-DesktopUploadReady $RootDirectory $RuntimeIdentifier }
 $toolArchitectureDirectory = switch ($hostRuntimeIdentifier) { "linux-arm64" { "arm64"; break } "linux-x64" { "x64"; break } }
 if (-not (Test-Path -LiteralPath $stagingDirectory -PathType Container)) { throw "未找到暂存发布目录：$stagingDirectory" }
 
@@ -158,3 +159,6 @@ if ($oldBackedUp -and (Test-Path -LiteralPath $backupOldDirectory)) { Remove-Ite
 if (Test-Path -LiteralPath $patchBackupDirectory) { Remove-Item -LiteralPath $patchBackupDirectory -Recurse -Force -ErrorAction Continue }
 Write-Host "Linux 升级包处理完成：$oldDirectory"
 if ($BackupStagingRelease) { Backup-StagingRelease -StagingDirectory $stagingDirectory -Version $NextVersion }
+if ($shouldGenerateUpgradePackage -and $oldReleaseHasContent) {
+	Publish-DesktopArchive $RootDirectory $RuntimeIdentifier $CurrentVersion $NextVersion $null
+}

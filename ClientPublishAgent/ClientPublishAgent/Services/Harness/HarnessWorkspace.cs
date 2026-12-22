@@ -610,7 +610,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
                     if (_settings.Profile is not null) throw new InvalidOperationException("Legacy Windows tool is unavailable in platform profiles; use run_task_plugin.");
                     var args = ReadArguments(call);
                     var snapshot = await SnapshotAsync(args, cts.Token).ConfigureAwait(false);
-                    pending.Add(new Pending(request, args, snapshot, new HarnessApproval(Guid.NewGuid(), args.Task, args.Current, args.Next, args.Host, snapshot.Root)));
+                    pending.Add(new Pending(request, args, snapshot, new HarnessApproval(Guid.NewGuid(), args.Task, args.Current, args.Next, args.Host, snapshot.Root, UploadNotice)));
                 }
                 if (ApproveForSession)
                     foreach (var native in genericPending.Where(p => p.Name.StartsWith("file_access_", StringComparison.Ordinal)))
@@ -789,6 +789,8 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
         return new Arguments(task, current, next, host);
     }
 
+    private const string UploadNotice = "生成升级包后将自动压缩并上传至 https://repo.gildata.com/artifactory/Release_local/WarrenqF1/。";
+
     private async Task<Snapshot> SnapshotAsync(Arguments args, CancellationToken ct)
     {
         var configBytes = await File.ReadAllBytesAsync(Path.Combine(_settings.ScriptsDirectory, "publish-config.json"), ct).ConfigureAwait(false);
@@ -933,6 +935,13 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
             parts[0].Snapshot.Path, string.Join("\n\n", parts.Select(part => part.Snapshot.Details)));
     }
 
+    private PluginRequest WithMacSigning(PluginRequest request)
+    {
+        if (request.Task != "macos-package") return request;
+        var options = _desktopPackagingOptionsProvider();
+        return request with { SigningIdentity = options.SigningIdentity, NotaryKeychainProfile = options.NotaryKeychainProfile };
+    }
+
     private PluginRequest LatestDesktopRequest(JsonElement arguments)
     {
         var options = _desktopPackagingOptionsProvider();
@@ -963,8 +972,6 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
         {
             signingIdentity = options.SigningIdentity;
             notaryProfile = options.NotaryKeychainProfile;
-            if (string.IsNullOrWhiteSpace(signingIdentity) != string.IsNullOrWhiteSpace(notaryProfile))
-                throw new InvalidOperationException("macOS 完整分发要求同时填写签名身份和公证配置名称，或两项均留空。");
         }
         var request = new PluginRequest(task, scriptsRoot, runtime, versions.CurrentVersion, next, "",
             _sourceDirectoryProvider(), "upgrade-installer", options.PublishAot, signingIdentity, notaryProfile,
@@ -1059,6 +1066,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
             var request = name == "publish_latest_desktop_packages" ? LatestDesktopRequest(doc.RootElement) :
                 new PluginRequest(Get("task"), Get("task") == "marketserver" ? profile.MarketServerRoot : profile.ScriptsDirectory,
                     Get("runtimeIdentifier"), Get("currentVersion"), Get("nextVersion"), ResolveAgentOssHost(Get("task"), Get("runtimeIdentifier"), Get("ossHost")), PackagingPathProvider.SourceDirectory);
+            if (name == "run_task_plugin") request = WithMacSigning(request);
             Validate("upgrade", request.CurrentVersion, request.NextVersion, request.OssHost);
             if (string.IsNullOrWhiteSpace(request.SourceDirectory) || !Directory.Exists(request.SourceDirectory))
                     throw new InvalidOperationException("请先在“打包目录配置”中设置有效的 src 目录。");
@@ -1084,6 +1092,9 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
             else
             {
                 paths = paths.Append(Path.Combine(request.ScriptsRoot, "publish-root-config.ps1")).ToArray();
+                var uploader = Path.Combine(request.ScriptsRoot, "publish-upgrade-archive.ps1");
+                if (File.Exists(uploader))
+                    paths = paths.Append(uploader).Append(Path.Combine(request.ScriptsRoot, "publish-openclaw.ps1")).ToArray();
                 if (name == "publish_latest_desktop_packages")
                     paths = paths.Append(Path.Combine(request.ScriptsRoot, "publish-openclaw.ps1"))
                         .Append(Path.Combine(request.ScriptsRoot, "win-package", "publish-config.json")).Distinct(StringComparer.Ordinal).ToArray();
@@ -1098,9 +1109,10 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
                 command.Directory, "输出根目录：" + command.OutputRoot + "\n目标平台：" + request.RuntimeIdentifier + "\n当前版本：" + request.CurrentVersion + "\n下次版本：" + request.NextVersion +
                 (name == "publish_latest_desktop_packages" ? "\nNative AOT：" + (request.PublishAot ? "开启" : "关闭") : "") +
                 (name == "publish_latest_desktop_packages" ? "\n制品缓存目录：" + TaskCatalog.GetDesktopArtifactDirectory(command.OutputRoot) + "\nOpenClaw：" + (request.RefreshOpenClaw == true ? "重新下载" : "使用缓存，缺失时下载") + "\nnode_modules：" + (request.RefreshNodeModules == true ? "重新下载" : "使用缓存，缺失时下载") : "") + (effectiveOssHost.Length > 0 ? "\n升级地址：" + effectiveOssHost : "") +
-                (name == "publish_latest_desktop_packages" && request.Task == "macos-package" ?
-                    (string.IsNullOrWhiteSpace(request.SigningIdentity) ? "\nmacOS：未签名测试包。" : "\nmacOS 签名身份：" + request.SigningIdentity + "\n公证配置：" + request.NotaryKeychainProfile) : "") + "\n" + TaskCatalog.Get(request.Task).Description +
+                (request.Task == "macos-package" ? "\nmacOS 签名身份：" + request.SigningIdentity + "\n公证配置：" + request.NotaryKeychainProfile : "") +
+                "\n" + TaskCatalog.Get(request.Task).Description +
                 (request.Task == "marketserver" ? "" : "\n发布前会在源码仓库执行 git pull --ff-only，修改本地检出并访问远端；拉取失败会停止发布。") +
+                (request.Task != "marketserver" && request.PackageType != "installer" ? "\n" + UploadNotice : "") +
                 "\n执行可信脚本/构建依赖（非沙箱），可能删除发布目录、下载文件、访问网络。请备份；源代码/依赖变化无法全部锁定。");
         }
         throw new InvalidOperationException("Unsupported approval tool: " + name);
@@ -1228,6 +1240,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
                     }
                     var pluginRequest = new PluginRequest(Get("task"), Get("task") == "marketserver" ? _settings.Profile!.MarketServerRoot : _settings.Profile!.ScriptsDirectory,
                         Get("runtimeIdentifier"), Get("currentVersion"), Get("nextVersion"), ResolveAgentOssHost(Get("task"), Get("runtimeIdentifier"), Get("ossHost")), PackagingPathProvider.SourceDirectory);
+                    pluginRequest = WithMacSigning(pluginRequest);
                     var pluginOutput = new PackagingOutputTail(progress);
                     code = await RunApprovedPluginAsync(name, arguments, grant.Snapshot, pluginRequest, pluginOutput, ct, pluginOutput.Errors).ConfigureAwait(false);
                     ct.ThrowIfCancellationRequested();
@@ -1286,10 +1299,12 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
                     .Where(p => Path.GetExtension(p) is ".ps1" or ".json"))
                     locks.Add(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read));
                 locks.Add(new FileStream(Path.Combine(request.ScriptsRoot, "publish-root-config.ps1"), FileMode.Open, FileAccess.Read, FileShare.Read));
-                if (name == "publish_latest_desktop_packages")
+                var uploader = Path.Combine(request.ScriptsRoot, "publish-upgrade-archive.ps1");
+                if (File.Exists(uploader)) locks.Add(new FileStream(uploader, FileMode.Open, FileAccess.Read, FileShare.Read));
+                if (name == "publish_latest_desktop_packages" || File.Exists(uploader))
                 {
                     locks.Add(new FileStream(Path.Combine(request.ScriptsRoot, "publish-openclaw.ps1"), FileMode.Open, FileAccess.Read, FileShare.Read));
-                    if (request.Task != "windows-package")
+                    if (name == "publish_latest_desktop_packages" && request.Task != "windows-package")
                         locks.Add(new FileStream(Path.Combine(request.ScriptsRoot, "win-package", "publish-config.json"), FileMode.Open, FileAccess.Read, FileShare.Read));
                 }
             }

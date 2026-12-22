@@ -4,16 +4,20 @@ param(
 	[string]$CurrentVersion,
 	[string]$NextVersion,
 	[string]$OssHost,
+	[string]$SigningIdentity = $env:APPLE_SIGNING_IDENTITY,
+	[string]$NotaryKeychainProfile = $env:APPLE_NOTARY_PROFILE,
 	[ValidateSet("true", "false")]
 	[string]$PublishAot = "true"
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path (Split-Path -Parent $PSScriptRoot) "publish-root-config.ps1")
+Assert-MacDistributionSettings $SigningIdentity $NotaryKeychainProfile
 $publishAotEnabled = $PublishAot -eq "true"
 $publishScript = Join-Path $PSScriptRoot "publish-mac.ps1"
 $upgradeScript = Join-Path $PSScriptRoot "upgrade-mac.ps1"
 $publishParameters = @{ PublishAot = $publishAotEnabled }
-$upgradeParameters = @{ CurrentVersion = $CurrentVersion; NextVersion = $NextVersion }
+$upgradeParameters = @{ SigningIdentity = $SigningIdentity; NotaryKeychainProfile = $NotaryKeychainProfile; CurrentVersion = $CurrentVersion; NextVersion = $NextVersion }
 if (-not [string]::IsNullOrWhiteSpace($RuntimeIdentifier)) {
 	$publishParameters.RuntimeIdentifier = $RuntimeIdentifier
 	$upgradeParameters.RuntimeIdentifier = $RuntimeIdentifier
