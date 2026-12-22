@@ -33,6 +33,64 @@ function Assert-MacUpgradeImage([string]$Path, [bool]$FullImage) {
 	}
 }
 
+# 归档只公开最新目标，历史差分放在扩展字段中，旧终端仍能识别单条完整升级记录。
+function New-DeliveryManifest($History, $Record, $Files) {
+	$steps = [Collections.Generic.List[object]]::new()
+	foreach ($entry in $History) {
+		if ([version]$entry.Version -gt [version]$NextVersion) { throw '不能用旧版本覆盖较新的升级清单。' }
+		if ($mac) {
+			$item = $entry.Delta
+			if (!$item) { continue }
+			$from = $item.FromVersion
+		} else {
+			if ($entry.PacketName -notmatch '^patch_v(\d+\.\d+\.\d+)_to_v(\d+\.\d+\.\d+)$' -or $Matches[2] -ne $entry.Version) { continue }
+			$from = $Matches[1]
+			$item = $entry
+		}
+		$name = [IO.Path]::GetFileName(([Uri]$item.Url).AbsolutePath)
+		$path = Join-Path $directory $name
+		if (![IO.File]::Exists($path)) { continue }
+		$steps.Add([ordered]@{FromVersion=$from; Version=$entry.Version; Url=$item.Url; Hash=$item.Hash; Size=[IO.FileInfo]::new($path).Length})
+	}
+	if ($mac) {
+		$full = $Record
+		$length = [IO.FileInfo]::new((Join-Path $directory $Record.PacketName)).Length
+		if ($Record.Delta) {
+			$name = [IO.Path]::GetFileName(([Uri]$Record.Delta.Url).AbsolutePath)
+			Add-Member -InputObject $Record.Delta -NotePropertyName Size -NotePropertyValue ([IO.FileInfo]::new((Join-Path $directory $name)).Length) -Force
+		}
+	} else {
+		$source = Join-Path $RootDirectory 'OldRelease'
+		$manifest = [IO.File]::ReadAllText((Join-Path $source 'generalupdate.manifest.json')) | ConvertFrom-Json
+		if ($manifest.clientVersion -cne $NextVersion) { throw '待归档的完整目录与目标版本不一致。' }
+		foreach ($file in $manifest.mainAppName, ('update/' + $manifest.updateAppName), 'update-settings.json') {
+			Assert-UpgradeFile (Join-Path $source $file)
+		}
+		$null = [IO.File]::ReadAllText((Join-Path $source 'update-settings.json')) | ConvertFrom-Json
+		$name = "full_v$NextVersion.zip"
+		$path = Join-Path $directory $name
+		$tempZip = "$path.$([guid]::NewGuid().ToString('N')).tmp"
+		try {
+			if (Get-ChildItem -LiteralPath $source -Recurse -Force -Attributes ReparsePoint | Select-Object -First 1) { throw '完整升级目录中不能包含链接。' }
+			[IO.Compression.ZipFile]::CreateFromDirectory($source,$tempZip,[IO.Compression.CompressionLevel]::Optimal,$false)
+			$hash = (Get-FileHash -LiteralPath $tempZip -Algorithm SHA256).Hash.ToLowerInvariant()
+			if ([IO.File]::Exists($path)) {
+				Assert-UpgradeFile $path
+				if ((Get-FileHash -LiteralPath $path).Hash -ne $hash) { throw "同名全量包内容不同：$path" }
+			} else { [IO.File]::Move($tempZip,$path) }
+		} finally { [IO.File]::Delete($tempZip) }
+		$Files[$name] = $hash
+		$length = [IO.FileInfo]::new($path).Length
+		$full = $Record.PSObject.Copy()
+		$full.PacketName = [IO.Path]::GetFileNameWithoutExtension($name)
+		$full.Url = [Uri]::new([Uri]$Record.Url,$name).AbsoluteUri
+		$full.Hash = $hash
+	}
+	Add-Member -InputObject $full -NotePropertyName Size -NotePropertyValue $length -Force
+	Add-Member -InputObject $full -NotePropertyName Deltas -NotePropertyValue $steps.ToArray() -Force
+	return ConvertTo-Json -InputObject @($full) -Depth 8 -Compress
+}
+
 function New-UpgradeArchive($Destination) {
 	Write-Host '[阶段] 压缩升级文件'
 	$feed = if ($mac) { 'mac_app_update.json' } else { 'oss_config.json' }
@@ -40,7 +98,7 @@ function New-UpgradeArchive($Destination) {
 	$fileName = if ($mac) { $packet } else { "$packet.zip" }
 	$feedPath = Join-Path $directory $feed
 	Assert-UpgradeFile $feedPath
-	# 保留完整历史清单。仅从本次的版本记录选取二进制文件，不扫描历史文件或其他 ZIP。
+	# 本地保留历史清单，交付时仅携带本次版本的二进制文件。
 	$bytes = [IO.File]::ReadAllBytes($feedPath)
 	$json = [Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xfeff).Trim()
 	if (-not $json.StartsWith('[')) { throw "升级清单必须为 JSON 数组：$feed" }
@@ -55,6 +113,10 @@ function New-UpgradeArchive($Destination) {
 		$files["delta_v${CurrentVersion}_to_v${NextVersion}-$deltaHash.delta.dmg"] = $deltaHash
 	}
 
+	if ($state.Format -eq 'plan-v2') {
+		$delivery = New-DeliveryManifest ($json | ConvertFrom-Json) $record $files
+		$bytes = [Text.Encoding]::UTF8.GetBytes($delivery)
+	}
 	$temp = $Destination + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
 	try {
 		$output = [IO.File]::Open($temp, 'CreateNew', 'Write', 'None')
@@ -186,7 +248,7 @@ try {
 		$NextVersion = $state.Next
 	} else {
 		if ([IO.File]::Exists($pending)) { throw "上次升级包尚未上传，请先补传：$pending" }
-		$state = [pscustomobject]@{ Current=$CurrentVersion; Next=$NextVersion; Format=$(if ($mac) { 'dmg' } else { 'patch' }); Hash='' }
+		$state = [pscustomobject]@{ Current=$CurrentVersion; Next=$NextVersion; Format='plan-v2'; Hash='' }
 	}
 	foreach ($version in $CurrentVersion, $NextVersion) {
 		if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw "升级版本号无效：$version" }
@@ -197,12 +259,12 @@ try {
 	if (-not $Retry) { Save-UploadState }
 	$archive = Join-Path $directory "$RuntimeIdentifier-$NextVersion.zip"
 	# 旧补传记录缺少归档格式时，重新验证原始 DMG、签名和票据，并核对原 ZIP。
-	if (-not $state.Hash -or ($mac -and $state.Format -cne 'dmg')) {
+	if (-not $state.Hash -or ($mac -and $state.Format -notin 'dmg','plan-v2')) {
 		New-UpgradeArchive $archive
 		$hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
 		if ($state.Hash -and $state.Hash -ne $hash) { throw "待上传 ZIP 已改变：$archive" }
 		$state.Hash = $hash
-		if ($mac) { Add-Member -InputObject $state -NotePropertyName Format -NotePropertyValue 'dmg' -Force }
+		if ($mac -and $state.Format -ne 'plan-v2') { Add-Member -InputObject $state -NotePropertyName Format -NotePropertyValue 'dmg' -Force }
 		Save-UploadState
 	} else {
 		Assert-UpgradeFile $archive
