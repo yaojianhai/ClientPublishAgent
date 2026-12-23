@@ -7,7 +7,7 @@ $stage = Join-Path $root 'StagingRelease'
 $pending = Join-Path $root ('.mac-notary-' + [guid]::NewGuid().ToString('N'))
 try {
 	New-Item -ItemType Directory -Path $mac,$stage,$pending -Force | Out-Null
-	foreach ($name in 'backup-staging-release.ps1','publish-root-config.ps1','publish-openclaw.ps1') {
+	foreach ($name in 'backup-staging-release.ps1','publish-root-config.ps1','publish-openclaw.ps1','complete-upgrade-installer.ps1') {
 		Copy-Item (Join-Path $scripts $name) -Destination $test
 	}
 	foreach ($name in 'mac-publish&upgrade&package.ps1','upgrade-mac.ps1') {
@@ -29,9 +29,14 @@ Set-Content (Join-Path $OutputDirectory $state.FileName) 'resumed signed DMG'
 	$state | ConvertTo-Json | Set-Content (Join-Path $pending 'resume.json')
 	$wrapper = Join-Path $mac 'mac-publish&upgrade&package.ps1'
 	Set-Content (Join-Path $test 'publish-upgrade-archive.ps1') @'
-param($RootDirectory,$RuntimeIdentifier,$CurrentVersion,$NextVersion)
+param($RootDirectory,$RuntimeIdentifier,$CurrentVersion,$NextVersion,$Installer)
 if ($RuntimeIdentifier -ne 'osx-arm64' -or !(Test-Path (Join-Path $RootDirectory "back_$NextVersion"))) { throw 'Upload must follow backup' }
+if (!$Installer -or (Test-Path (Join-Path $Installer.OutputDirectory "WarrenqF1-$NextVersion-$RuntimeIdentifier.dmg"))) { throw '安装包提前输出' }
+$archive = Join-Path $RootDirectory "$RuntimeIdentifier-$NextVersion.zip"
+[IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $RootDirectory 'OutputPatchPackage'),$archive)
 Add-Content (Join-Path $RootDirectory 'uploads') "$RuntimeIdentifier-$NextVersion.zip"
+$state = @{Current=$CurrentVersion;Next=$NextVersion;Installer=$Installer}
+& (Join-Path $PSScriptRoot 'complete-upgrade-installer.ps1') -RootDirectory $RootDirectory -RuntimeIdentifier $RuntimeIdentifier -Archive $archive -State $state
 '@
 	$params = @{ CurrentVersion='1.0.0'; NextVersion='1.0.1'; RootDirectory=$root; SigningIdentity='fixture'; NotaryKeychainProfile='test'; RuntimeIdentifier='osx-arm64'; PackageType='upgrade-installer'; OssHost='https://example.test/osx-arm64' }
 	try { & $wrapper @params; throw 'duplicate accepted' } catch { if ($_.Exception.Message -notmatch '继续公证') { throw } }

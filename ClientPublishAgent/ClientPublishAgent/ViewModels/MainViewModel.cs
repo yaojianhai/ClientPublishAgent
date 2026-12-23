@@ -27,7 +27,17 @@ public partial class ManualPackageTarget(string architecture) : ViewModelBase
     public partial double Progress { get; set; }
     public string ProgressLabel => Progress >= 100 ? "100%" : Progress == 0 ? "0%" : $"约 {Progress:0.#}%";
     [ObservableProperty] public partial bool Failed { get; set; }
-    [ObservableProperty] public partial bool UploadPending { get; set; }
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingTask))]
+    public partial bool UploadPending { get; set; }
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingTask), nameof(PendingAction))]
+    public partial bool InstallerPending { get; set; }
+    public bool HasPendingTask => UploadPending || InstallerPending;
+    public string PendingAction => InstallerPending ? "补做安装包" : "补传升级包";
+    public void RefreshPending(string runtime)
+    {
+        UploadPending = DesktopReleasePlan.UploadPending(OutputPath, runtime);
+        InstallerPending = DesktopReleasePlan.InstallerPending(OutputPath, runtime);
+    }
     [ObservableProperty] public partial string OutputPath { get; set; } = "";
     [ObservableProperty] public partial bool Selected { get; set; }
     [ObservableProperty] public partial string CurrentVersion { get; set; } = "1.0.0";
@@ -165,7 +175,7 @@ public partial class MainViewModel : ViewModelBase
                 var (plugin, runtime) = GetPluginSelection(target);
                 var root = TaskCatalog.GetDesktopOutputRoot(plugin, DesktopScriptsDirectory, runtime);
                 target.OutputPath = root;
-                target.UploadPending = DesktopReleasePlan.UploadPending(root, runtime);
+                target.RefreshPending(runtime);
                 var versions = PackagingVersionReader.GetLatestPatchVersions(root);
                 target.CurrentVersion = versions?.CurrentVersion ?? "1.0.0";
                 target.NextVersion = versions?.NextVersion ?? "1.0.0";
@@ -259,8 +269,8 @@ public partial class MainViewModel : ViewModelBase
 
     public void SelectFailed()
     {
-        X64.Selected = X64.Failed && !X64.UploadPending;
-        Arm64.Selected = Arm64.Failed && !Arm64.UploadPending;
+        X64.Selected = X64.Failed && !X64.HasPendingTask;
+        Arm64.Selected = Arm64.Failed && !Arm64.HasPendingTask;
     }
 
     private async Task RetryUploadAsync(ManualPackageTarget target, CancellationToken token)
@@ -270,16 +280,26 @@ public partial class MainViewModel : ViewModelBase
         if (OperatingSystem.IsWindows()) args.AddRange(["-ExecutionPolicy", "Bypass"]);
         args.AddRange(["-File", Path.Combine(DesktopScriptsDirectory, "publish-upgrade-archive.ps1"),
             "-Retry", "-RuntimeIdentifier", runtime, "-RootDirectory", target.OutputPath]);
-        _runLog!.Track(target.Architecture, new PackagingProgress(runtime, LogFolder));
-        Status = $"正在补传 {runtime} 升级包";
+        var installerOnly = target.InstallerPending;
+        var withInstaller = installerOnly;
+        if (!installerOnly)
+        {
+            var path = Path.Combine(target.OutputPath, "OutputPatchPackage", $".{runtime}.upload.json");
+            using var pending = JsonDocument.Parse(File.ReadAllText(path));
+            withInstaller = pending.RootElement.TryGetProperty("Installer", out var installer) && installer.ValueKind == JsonValueKind.Object;
+        }
+        _runLog!.Track(target.Architecture, new PackagingProgress(runtime, LogFolder, installerOnly, withInstaller));
+        Status = $"{runtime} 正在{target.PendingAction}";
         var code = await _runner.RunProcessAsync(PowerShellTaskRunner.ResolvePowerShell(), args,
             DesktopScriptsDirectory, _runLog, token, logPrefix: target.Architecture);
-        if (code != 0 || DesktopReleasePlan.UploadPending(target.OutputPath, runtime))
-            throw new InvalidOperationException($"{runtime} 补传未完成，请查看日志。");
+        target.RefreshPending(runtime);
+        if (code != 0 || target.HasPendingTask)
+            throw new InvalidOperationException(target.InstallerPending
+                ? $"{runtime} 升级包已上传，安装包未完成。" : $"{runtime} 补传未完成，请查看日志。");
         target.Busy = false;
         target.Progress = 100;
         _runLog.SaveVerified(target.Architecture);
-        Status = target.Stage = $"{runtime} 升级包已补传";
+        Status = target.Stage = withInstaller ? $"{runtime} 升级包已上传，安装包已完成" : $"{runtime} 升级包已补传";
         if (PackagingVersionReader.GetLatestPatchVersions(target.OutputPath) is { } versions)
         {
             target.CurrentVersion = versions.CurrentVersion;
@@ -336,7 +356,7 @@ public partial class MainViewModel : ViewModelBase
             target.Busy = true;
             target.Stage = _uploadTarget is null ? "检查打包配置" : "检查待上传文件";
             AppendLog(_uploadTarget is null ? $"[{target.Architecture}] {SelectedReleaseType} · {target.CurrentVersion} → {target.NextVersion} · AOT {PublishAot}"
-                : $"[{target.Architecture}] 补传升级包");
+                : $"[{target.Architecture}] {target.PendingAction}");
         }
         try
         {
@@ -409,16 +429,18 @@ public partial class MainViewModel : ViewModelBase
             _cancellation = null;
             foreach (var target in targets)
             {
-                target.UploadPending = DesktopReleasePlan.UploadPending(target.OutputPath, GetPluginSelection(target).Runtime);
-                if (target.UploadPending && target.Failed) target.Stage = "升级包待补传 · " + target.Stage;
+                target.RefreshPending(GetPluginSelection(target).Runtime);
+                if (target.InstallerPending && target.Failed) target.Stage = "升级包已上传，安装包待完成 · " + target.Stage;
+                else if (target.UploadPending && target.Failed) target.Stage = "升级包待补传 · " + target.Stage;
             }
+            if (targets.Any(t => t.InstallerPending && t.Failed)) Status += " 升级包已上传，点击“补做安装包”即可，无需重复上传。";
             if (targets.Any(t => t.UploadPending && t.Failed)) Status += " 请点击对应架构的“补传升级包”，无需重新打包。";
             AppendLog($"{Status} · 耗时 {_watch.Elapsed:hh\\:mm\\:ss}");
             UpdateDisplay(true);
             _runLog.Dispose();
             if (_runLog.Warning is { } warning) Status += " · " + warning;
             IsRunning = false;
-            CanRetry = (X64.Failed && !X64.UploadPending) || (Arm64.Failed && !Arm64.UploadPending);
+            CanRetry = (X64.Failed && !X64.HasPendingTask) || (Arm64.Failed && !Arm64.HasPendingTask);
             UpdateCache();
         }
     }

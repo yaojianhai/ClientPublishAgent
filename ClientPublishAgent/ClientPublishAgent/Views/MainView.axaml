@@ -68,7 +68,7 @@
                         <TextBlock Grid.Column="2" Text="{Binding X64.ProgressLabel}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="6,0"
                                    ToolTip.Tip="根据实际阶段和本机历史耗时估算，产物校验通过后显示 100%。" />
                         <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6">
-                            <Button Content="补传升级包" IsVisible="{Binding X64.UploadPending}" IsEnabled="{Binding !IsRunning}"
+                            <Button Content="{Binding X64.PendingAction}" IsVisible="{Binding X64.HasPendingTask}" IsEnabled="{Binding !IsRunning}"
                                     Padding="8,4" Tag="upload-X64" Click="RunTaskClicked" />
                             <Button Content="打开目录" Padding="8,4" Tag="{Binding X64.OutputPath}" Click="OpenPath" />
                         </StackPanel>
@@ -83,7 +83,7 @@
                         <TextBlock Grid.Column="2" Text="{Binding Arm64.ProgressLabel}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="6,0"
                                    ToolTip.Tip="根据实际阶段和本机历史耗时估算，产物校验通过后显示 100%。" />
                         <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6">
-                            <Button Content="补传升级包" IsVisible="{Binding Arm64.UploadPending}" IsEnabled="{Binding !IsRunning}"
+                            <Button Content="{Binding Arm64.PendingAction}" IsVisible="{Binding Arm64.HasPendingTask}" IsEnabled="{Binding !IsRunning}"
                                     Padding="8,4" Tag="upload-Arm64" Click="RunTaskClicked" />
                             <Button Content="打开目录" Padding="8,4" Tag="{Binding Arm64.OutputPath}" Click="OpenPath" />
                         </StackPanel>

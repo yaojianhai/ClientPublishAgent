@@ -56,5 +56,6 @@ if ($PackageType -ne 'installer') { Assert-DesktopUploadReady $rootDirectory $Ru
 $generated = $false
 Complete-WindowsRelease $rootDirectory $CurrentVersion $NextVersion $PackageType $BackupStagingRelease $OssHost ([ref]$generated)
 if ($generated) {
-	Publish-DesktopArchive $rootDirectory $RuntimeIdentifier $CurrentVersion $NextVersion $DeferredUpload
+	$installer = if ($PackageType -eq 'upgrade-installer') { @{ Enabled = $true } }
+	Publish-DesktopArchive $rootDirectory $RuntimeIdentifier $CurrentVersion $NextVersion $DeferredUpload $installer
 }

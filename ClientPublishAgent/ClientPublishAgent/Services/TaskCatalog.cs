@@ -124,7 +124,7 @@ public static class TaskCatalog
             if (!Supports(Host, request.RuntimeIdentifier)) throw new PlatformNotSupportedException("Invalid native host/runtime combination for " + Id);
             ValidateRequest(request);
             var shell = id == "windows-package" ? PowerShellTaskRunner.ResolvePowerShell() : PowerShellTaskRunner.ResolvePowerShell7();
-            if (id == "linux-package") RequireCommand("dpkg-deb");
+            if (id == "linux-package" && request.PackageType == "installer") RequireCommand("dpkg-deb");
             if (id == "macos-package")
             {
                 RequireCommand("hdiutil");

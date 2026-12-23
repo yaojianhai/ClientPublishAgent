@@ -80,14 +80,18 @@ try {
 	}
 	function Resolve-WindowsNsis { 'fixture' }
 	function New-WindowsInstaller { throw 'NSIS fixture failure' }
-	Test-Rejection { Complete-WindowsRelease @parameters } 'NSIS fixture failure'
-	Assert-Original
-	function New-WindowsInstaller { param($Staging,$Version,$Destination) Set-Content $Destination 'exe' }
 	# Simulate a locked feed during the last rename, after the baseline was replaced.
 	$lock = [IO.File]::Open($feed, 'Open', 'Read', 'Read')
 	try { Test-Rejection { Complete-WindowsRelease @parameters } 'Replace' } finally { $lock.Dispose() }
 	Assert-Original
-	Complete-WindowsRelease @parameters
+	$generated = $false
+	Complete-WindowsRelease @parameters -GeneratedDelta ([ref]$generated)
+	if (!$generated -or (Test-Path (Join-Path $root 'output/setup/1.0.1.exe'))) { throw '先提交升级包，不应调用 NSIS。' }
+	$install = @{Root=$root; Current='1.0.0'; Next='1.0.1'; Kind='installer'; Backup=$false; InstallerSource=(Join-Path $root 'OldRelease')}
+	Test-Rejection { Complete-WindowsRelease @install } 'NSIS fixture failure'
+	if (!(Test-Path (Join-Path $patches 'patch_v1.0.0_to_v1.0.1.zip'))) { throw '安装失败不应回滚升级包。' }
+	function New-WindowsInstaller { param($Staging,$Version,$Destination) Set-Content $Destination 'exe' }
+	Complete-WindowsRelease @install
 	if ((Get-Content $old -Raw | ConvertFrom-Json).clientVersion -ne '1.0.1' -or
 		-not (Test-Path (Join-Path $root 'back_1.0.1/sample.txt')) -or
 		-not (Test-Path (Join-Path $root 'output/setup/1.0.1.exe'))) { throw 'Release missing after retry.' }

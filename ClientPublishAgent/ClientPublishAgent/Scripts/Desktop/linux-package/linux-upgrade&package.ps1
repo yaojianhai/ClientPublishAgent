@@ -1,4 +1,4 @@
-﻿param(
+param(
 	[ValidateSet("linux-arm64", "linux-x64")]
 	[string]$RuntimeIdentifier,
 	[string]$CurrentVersion,
@@ -7,6 +7,7 @@
 	[string]$RootDirectory,
 	[string]$SourceDirectory = $env:CLIENT_PUBLISH_SOURCE_DIRECTORY,
 	[string]$OutputDirectory,
+	[string]$InstallerSource,
 	[ValidatePattern('^[A-Za-z][A-Za-z0-9.-]*$')]
 	[string]$BundleIdentifier = "com.gildata.warrenqf1"
 )
@@ -45,17 +46,18 @@ foreach ($name in "OldRelease", "OutputPatchPackage", "StagingRelease") {
 	if (Test-PathsOverlap $OutputDirectory $protectedPath) { throw "安装包输出目录与受保护目录重叠：$OutputDirectory；$protectedPath" }
 }
 $packageStagingDirectory = Join-Path $rootDirectory (".deb-stage-" + [guid]::NewGuid().ToString("N"))
-$upgradeParameters = @{ CurrentVersion = $CurrentVersion; NextVersion = $NextVersion; RootDirectory = $rootDirectory }
-$packageSourceDirectory = $srcDirectory
-$packageOutputDirectory = $packageStagingDirectory
-$packageParameters = @{ BundleIdentifier = $BundleIdentifier; RootDirectory = $rootDirectory; OutputDirectory = $packageOutputDirectory; PublishDirectory = (Join-Path $rootDirectory "StagingRelease"); SourceDirectory = $packageSourceDirectory }
-if (-not [string]::IsNullOrWhiteSpace($RuntimeIdentifier)) {
-	$upgradeParameters.RuntimeIdentifier = $RuntimeIdentifier
-	$packageParameters.RuntimeIdentifier = $RuntimeIdentifier
+if (-not $InstallerSource) {
+	$upload = $null
+	& $upgradeScript -CurrentVersion $CurrentVersion -NextVersion $NextVersion -RootDirectory $rootDirectory -RuntimeIdentifier $RuntimeIdentifier -OssHost $OssHost -DeferredUpload ([ref]$upload)
+	if ($upload) {
+		$upload.Installer = @{ SourceDirectory = $srcDirectory; OutputDirectory = $OutputDirectory; BundleIdentifier = $BundleIdentifier }
+		& (Join-Path $PSScriptRoot '../publish-upgrade-archive.ps1') @upload
+		return
+	}
+	$InstallerSource = Join-Path $rootDirectory 'StagingRelease'
 }
-if (-not [string]::IsNullOrWhiteSpace($OssHost)) { $upgradeParameters.OssHost = $OssHost }
-$upgradeParameters.BeforeBaselineCommit = { & $packageScript @packageParameters }
-$upgradeParameters.AfterBaselineCommit = {
+try {
+	& $packageScript -BundleIdentifier $BundleIdentifier -RootDirectory $rootDirectory -OutputDirectory $packageStagingDirectory -PublishDirectory $InstallerSource -SourceDirectory $srcDirectory -RuntimeIdentifier $RuntimeIdentifier
 	$packages = @(Get-ChildItem -LiteralPath $packageStagingDirectory -Filter "*.deb" -File)
 	if ($packages.Count -ne 1 -or $packages[0].Length -eq 0) { throw "暂存目录中没有唯一有效的 Debian 安装包：$packageStagingDirectory" }
 	$createdDirectories = [System.Collections.Generic.List[string]]::new()
@@ -101,8 +103,6 @@ $upgradeParameters.AfterBaselineCommit = {
 	if ($backedUp) { Remove-Item -LiteralPath $backup -Force -ErrorAction Continue }
 	Write-Host "Debian 安装包已提交：$target"
 }
-try {
-	& $upgradeScript @upgradeParameters
-} finally {
+finally {
 	if (Test-Path -LiteralPath $packageStagingDirectory) { Remove-Item -LiteralPath $packageStagingDirectory -Recurse -Force -ErrorAction Continue }
 }

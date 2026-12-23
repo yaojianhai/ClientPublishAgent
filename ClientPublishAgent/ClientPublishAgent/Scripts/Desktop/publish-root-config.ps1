@@ -22,15 +22,19 @@ function Assert-MacDistributionSettings([string]$Identity, [string]$Profile) {
 }
 
 function Assert-DesktopUploadReady($Root, $Runtime) {
+	if ([IO.File]::Exists((Join-Path $Root "OutputPatchPackage/.$Runtime.installer.json"))) {
+		throw "上次升级包已上传，安装包待完成。请先补做安装包：publish-upgrade-archive.ps1 -Retry -RuntimeIdentifier $Runtime -RootDirectory '$Root'"
+	}
 	$pending = Join-Path $Root "OutputPatchPackage/.$Runtime.upload.json"
 	if ([IO.File]::Exists($pending)) {
 		throw "上次升级包尚未上传。请先补传，避免更新基线：publish-upgrade-archive.ps1 -Retry -RuntimeIdentifier $Runtime -RootDirectory '$Root'"
 	}
 }
 
-# 组合任务交给调用方在安装包和备份成功后上传，单独执行升级脚本时直接上传。
-function Publish-DesktopArchive($Root, $Runtime, $Current, $Next, $DeferredUpload) {
+# 组合任务先提交升级基线和备份，上传成功后才允许生成安装包。
+function Publish-DesktopArchive($Root, $Runtime, $Current, $Next, $DeferredUpload, $Installer = $null) {
 	$request = @{ RootDirectory=$Root; RuntimeIdentifier=$Runtime; CurrentVersion=$Current; NextVersion=$Next }
+	if ($null -ne $Installer) { $request.Installer = $Installer }
 	if ($null -ne $DeferredUpload) { $DeferredUpload.Value = $request }
 	else { & (Join-Path $PSScriptRoot 'publish-upgrade-archive.ps1') @request }
 }

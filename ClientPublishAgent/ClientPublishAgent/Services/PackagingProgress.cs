@@ -68,16 +68,27 @@ public sealed class PackagingProgress
             Add("等待 DMG 公证", 120, resume ? "-resume" : "");
             if (plan.HasUpdate) Add("生成 macOS 升级包", 60);
         }
-        else if (plan.Type != "upgrade") Add("生成安装包", windows ? 840 : 80);
+        else if (plan.Type != "upgrade" && !plan.HasUpdate) AddInstaller(plan.Runtime);
         Add("校验并备份", 8, plan.Type == "installer" ? "-installer" : "");
-        if (plan.HasUpdate) AddUpload(mac);
+        if (plan.HasUpdate)
+        {
+            AddUpload(mac);
+            if (plan.Type == "upgrade-installer") AddInstaller(plan.Runtime);
+        }
     }
 
-    public PackagingProgress(string runtime, string directory)
+    public PackagingProgress(string runtime, string directory, bool installerOnly = false, bool withInstaller = false)
     {
         _path = Path.Combine(directory, $"timings-{runtime}-upload.json");
         _history = ReadHistory();
-        AddUpload(runtime.StartsWith("osx-", StringComparison.Ordinal));
+        if (!installerOnly) AddUpload(runtime.StartsWith("osx-", StringComparison.Ordinal));
+        if (installerOnly || withInstaller) AddInstaller(runtime);
+    }
+
+    private void AddInstaller(string runtime)
+    {
+        if (runtime.StartsWith("osx-", StringComparison.Ordinal)) Add("输出 macOS 安装包", 2);
+        else Add("生成安装包", runtime.StartsWith("win-", StringComparison.Ordinal) ? 840 : 80);
     }
 
     private void AddUpload(bool mac)

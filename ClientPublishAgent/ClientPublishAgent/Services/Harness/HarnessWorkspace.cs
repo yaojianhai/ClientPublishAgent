@@ -789,7 +789,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
         return new Arguments(task, current, next, host);
     }
 
-    private const string UploadNotice = "生成升级包后将自动压缩并上传至 https://repo.gildata.com:443/artifactory/Release_local/WarrenqF1/Updates/。";
+    private const string UploadNotice = "生成升级包后将自动压缩并上传至 https://repo.gildata.com:443/artifactory/Release_local/WarrenqF1/Updates/。组合任务在上传成功后再输出安装包。";
 
     private async Task<Snapshot> SnapshotAsync(Arguments args, CancellationToken ct)
     {

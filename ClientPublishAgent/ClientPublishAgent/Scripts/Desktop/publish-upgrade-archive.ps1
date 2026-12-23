@@ -4,6 +4,7 @@ param(
 	[Parameter(Mandatory)][ValidateSet('win-x64','win-arm64','linux-x64','linux-arm64','osx-x64','osx-arm64')][string]$RuntimeIdentifier,
 	[Parameter(Mandatory, ParameterSetName='New')][string]$CurrentVersion,
 	[Parameter(Mandatory, ParameterSetName='New')][string]$NextVersion,
+	[Parameter(ParameterSetName='New')][hashtable]$Installer,
 	[Parameter(Mandatory, ParameterSetName='Retry')][switch]$Retry
 )
 
@@ -229,6 +230,7 @@ function Send-UpgradeArchive($Path, $Hash) {
 
 $directory = Join-Path ([IO.Path]::GetFullPath($RootDirectory)) 'OutputPatchPackage'
 $pending = Join-Path $directory ".$RuntimeIdentifier.upload.json"
+$installation = Join-Path $directory ".$RuntimeIdentifier.installer.json"
 function Save-UploadState {
 	$tmp = $pending + '.tmp'
 	[IO.File]::WriteAllText($tmp, ($state | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
@@ -241,14 +243,19 @@ function Save-UploadState {
 
 $lock = [IO.File]::Open((Join-Path $RootDirectory ".$RuntimeIdentifier.upload.lock"), 'OpenOrCreate', 'ReadWrite', 'None')
 try {
+	$uploaded = [IO.File]::Exists($installation)
+	if ($uploaded -and [IO.File]::Exists($pending)) { throw '同时存在上传和安装包记录，请核对发布目录。' }
 	if ($Retry) {
-		Assert-UpgradeFile $pending
-		$state = [IO.File]::ReadAllText($pending) | ConvertFrom-Json
+		$recordPath = if ($uploaded) { $installation } else { $pending }
+		Assert-UpgradeFile $recordPath
+		$state = [IO.File]::ReadAllText($recordPath) | ConvertFrom-Json
+		if ($uploaded -and (!$state.Installer -or !$state.Hash)) { throw '安装包恢复记录无效。' }
 		$CurrentVersion = $state.Current
 		$NextVersion = $state.Next
 	} else {
 		if ([IO.File]::Exists($pending)) { throw "上次升级包尚未上传，请先补传：$pending" }
-		$state = [pscustomobject]@{ Current=$CurrentVersion; Next=$NextVersion; Format='plan-v2'; Hash='' }
+		if ($uploaded) { throw '上次安装包尚未完成，请先补做安装包。' }
+		$state = [pscustomobject]@{ Current=$CurrentVersion; Next=$NextVersion; Format='plan-v2'; Hash=''; Installer=$Installer }
 	}
 	foreach ($version in $CurrentVersion, $NextVersion) {
 		if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw "升级版本号无效：$version" }
@@ -270,8 +277,21 @@ try {
 		Assert-UpgradeFile $archive
 		if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $state.Hash) { throw "待上传 ZIP 已改变：$archive" }
 	}
-	Send-UpgradeArchive $archive $state.Hash
-	[IO.File]::Delete($pending)
+	if (-not $uploaded) {
+		Send-UpgradeArchive $archive $state.Hash
+		if (!$state.Installer) {
+			[IO.File]::Delete($pending)
+			return
+		}
+		# 上传成功是独立提交点。后续安装失败不回滚升级版本，也不重复上传。
+		[IO.File]::Move($pending,$installation)
+		$uploaded = $true
+	}
+	& (Join-Path $PSScriptRoot 'complete-upgrade-installer.ps1') -RootDirectory $RootDirectory -RuntimeIdentifier $RuntimeIdentifier -Archive $archive -State $state -Retry:$Retry
+	[IO.File]::Delete($installation)
 } catch {
+	if ($uploaded) {
+		throw "升级包已上传，安装包未完成：$($_.Exception.Message) 可使用 publish-upgrade-archive.ps1 -Retry -RuntimeIdentifier $RuntimeIdentifier -RootDirectory '$RootDirectory' 单独补做安装包。"
+	}
 	throw "升级归档或上传未完成：$($_.Exception.Message) 可使用 publish-upgrade-archive.ps1 -Retry -RuntimeIdentifier $RuntimeIdentifier -RootDirectory '$RootDirectory' 补传。"
 } finally { $lock.Dispose() }

@@ -602,7 +602,10 @@ finally
         both.Advance("压缩升级文件", At(10001));
         both.Advance("上传升级包", At(10004));
         Check(both.Estimate(At(10004)) > beforeArchive && both.Estimate(At(10004)) < 100, "upload follows backup and gates success");
-        Check(both.Estimate(At(20000)) == 99 && !Directory.EnumerateFiles(directory).Any(),
+        var duringUpload = both.Estimate(At(11000));
+        both.Advance("生成安装包", At(11000));
+        Check(duringUpload < 80 && both.Estimate(At(11100)) > duringUpload, "combined build reserves installer work until upload has finished");
+        Check(both.Estimate(At(20000)) is >= 98 and <= 99 && !Directory.EnumerateFiles(directory).Any(),
             "even a long wait cannot indicate success or train timings before verification");
         var retry = Create(full, resume: true);
         retry.Advance("校验上次编译结果", At(1));
@@ -732,6 +735,11 @@ finally
         try { DesktopReleasePlan.Create(x64, "win-x64", "1.0.3", "1.0.4", "upgrade"); throw new Exception("pending upload allowed a new release"); }
         catch (InvalidOperationException ex) when (ex.Message.Contains("补传升级包")) { }
         File.Delete(marker);
+        var installerMarker = Path.Combine(history.FullName, ".win-x64.installer.json");
+        File.WriteAllText(installerMarker, "{}");
+        try { DesktopReleasePlan.Create(x64, "win-x64", "1.0.3", "1.0.4", "upgrade-installer"); throw new Exception("unfinished installer was ignored"); }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("补做安装包")) { }
+        File.Delete(installerMarker);
         try { missingPatch.Verify(new CollectingProgress()); throw new Exception("missing patch was accepted"); }
         catch (InvalidDataException) { }
         var runner = new PowerShellTaskRunner();

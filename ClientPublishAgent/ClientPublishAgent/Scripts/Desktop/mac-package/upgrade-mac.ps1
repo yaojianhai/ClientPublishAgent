@@ -70,7 +70,9 @@ $manifest = [ordered]@{
 
 $packageScript = Join-Path $PSScriptRoot "package-mac.ps1"
 $hasInstallerOutput = -not [string]::IsNullOrWhiteSpace($InstallerOutputDirectory)
-$packageOutput = if ($hasInstallerOutput) { $InstallerOutputDirectory } else {
+# 全量升级需要已公证的 DMG。组合模式只制作一次，先在临时目录生成，上传后再输出安装包。
+$directInstaller = $hasInstallerOutput -and -not $shouldGenerateUpgradePackage
+$packageOutput = if ($directInstaller) { $InstallerOutputDirectory } else {
 	Join-Path $RootDirectory (".mac-update-" + [guid]::NewGuid().ToString("N"))
 }
 try {
@@ -156,11 +158,12 @@ try {
 	}
 }
 finally {
-	if (-not $hasInstallerOutput -and (Test-Path -LiteralPath $packageOutput)) {
+	if (-not $directInstaller -and (Test-Path -LiteralPath $packageOutput)) {
 		Remove-Item -LiteralPath $packageOutput -Recurse -Force
 	}
 }
 if ($BackupStagingRelease) { Backup-StagingRelease -StagingDirectory $stagingDirectory -Version $NextVersion }
 if ($shouldGenerateUpgradePackage) {
-	Publish-DesktopArchive $RootDirectory $RuntimeIdentifier $CurrentVersion $NextVersion $DeferredUpload
+	$installer = if ($hasInstallerOutput) { @{ OutputDirectory = [IO.Path]::GetFullPath($InstallerOutputDirectory) } }
+	Publish-DesktopArchive $RootDirectory $RuntimeIdentifier $CurrentVersion $NextVersion $DeferredUpload $installer
 }

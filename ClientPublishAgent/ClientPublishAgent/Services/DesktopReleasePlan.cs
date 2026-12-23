@@ -16,11 +16,16 @@ public sealed record DesktopReleasePlan(PluginCommand Command, string Runtime, s
     public static bool UploadPending(string root, string runtime) =>
         File.Exists(Path.Combine(root, "OutputPatchPackage", $".{runtime}.upload.json"));
 
+    public static bool InstallerPending(string root, string runtime) =>
+        File.Exists(Path.Combine(root, "OutputPatchPackage", $".{runtime}.installer.json"));
+
     public static DesktopReleasePlan Create(PluginCommand command, string runtime, string current, string next,
         string type)
     {
         var root = command.OutputRoot;
         var mac = runtime.StartsWith("osx-", StringComparison.Ordinal);
+        if (type != "installer" && InstallerPending(root, runtime))
+            throw new InvalidOperationException($"{runtime} 上次升级包已上传，请先点击“补做安装包”。");
         if (type != "installer" && UploadPending(root, runtime))
             throw new InvalidOperationException($"{runtime} 上次升级包尚未上传，请先点击“补传升级包”。");
         var baseline = Path.Combine(root, "OldRelease");
@@ -83,6 +88,7 @@ public sealed record DesktopReleasePlan(PluginCommand Command, string Runtime, s
         foreach (var (label, file) in ExpectedFiles()) Record(label, file);
         if (HasUpdate)
         {
+            if (InstallerPending(Root, Runtime)) throw new InvalidDataException("升级包已上传，安装包仍待完成。");
             if (UploadPending(Root, Runtime)) throw new InvalidDataException("升级包仍待上传。");
             Record("已上传 ZIP", Path.Combine(Patches, $"{Runtime}-{Next}.zip"));
             var feed = Path.Combine(Patches, IsMacOS ? "mac_app_update.json" : "oss_config.json");

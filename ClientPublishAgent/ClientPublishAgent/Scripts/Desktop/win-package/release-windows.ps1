@@ -55,7 +55,8 @@ function Assert-WindowsRelease {
 	}
 	if ($Backup -and (Test-Path -LiteralPath (Join-Path $Root "back_$Next"))) { throw "已存在 back_$Next，未覆盖。请检查发布版本。" }
 	if ($Kind -ne 'upgrade') {
-		[void](Resolve-WindowsNsis)
+		# 组合任务的安装工具在升级包发布后检查，避免 NSIS 缺失阻塞升级。
+		if ($Kind -eq 'installer') { [void](Resolve-WindowsNsis) }
 		if (Test-Path -LiteralPath (Join-Path $Root "output/setup/$Next.exe")) { throw "安装包 $Next.exe 已存在，未覆盖。" }
 	}
 	if ($Kind -eq 'installer') { return }
@@ -91,9 +92,9 @@ function New-WindowsInstaller {
 
 # 所有新文件都在输出盘准备，提交时只重命名。升级清单最后替换。
 function Complete-WindowsRelease {
-	param($Root, $Current, $Next, $Kind, [bool]$Backup, $HostUrl, [ref]$GeneratedDelta)
+	param($Root, $Current, $Next, $Kind, [bool]$Backup, $HostUrl, [ref]$GeneratedDelta, [string]$InstallerSource)
 	Assert-WindowsRelease $Root $Current $Next $Kind $Backup
-	$stage = Join-Path $Root 'StagingRelease'
+	$stage = if ($Kind -eq 'installer' -and $InstallerSource) { $InstallerSource } else { Join-Path $Root 'StagingRelease' }
 	$old = Join-Path $Root 'OldRelease'
 	$patches = Join-Path $Root 'OutputPatchPackage'
 	$work = Join-Path $Root ('.release-' + [guid]::NewGuid().ToString('N'))
@@ -117,14 +118,15 @@ function Complete-WindowsRelease {
 				$entry[0].Hash -ne (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash) { throw '升级包与清单不匹配，未提交。' }
 			$files[$zip] = Join-Path $patches $package
 		}
-		if ($Kind -ne 'upgrade') {
+		# 首次建立基线时没有升级文件，仍在本次事务内直接制作安装包。
+		if ($Kind -ne 'upgrade' -and -not $delta) {
 			Write-Host '[阶段] 生成安装包'
 			$installer = Join-Path $work "$Next.exe"
 			New-WindowsInstaller $stage $Next $installer
 			if (-not [IO.File]::Exists($installer) -or [IO.FileInfo]::new($installer).Length -eq 0) { throw '安装程序缺失或为空。' }
 			$files[$installer] = Join-Path $Root "output/setup/$Next.exe"
 		}
-		Write-Host '[阶段] 校验并备份'
+		if (-not $InstallerSource) { Write-Host '[阶段] 校验并备份' }
 		if ($Backup) {
 			$copy = Join-Path $work "back_$Next"
 			Copy-Item -LiteralPath $stage -Destination $copy -Recurse -Force -ErrorAction Stop

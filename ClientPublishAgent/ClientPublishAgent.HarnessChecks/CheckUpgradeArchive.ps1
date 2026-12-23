@@ -78,15 +78,24 @@ function xcrun {
 		$packet = if ($mac) { 'app_v1.0.2_to_v1.0.3.dmg' } else { 'patch_v1.0.2_to_v1.0.3' }
 		$file = if ($mac) { $packet } else { "$packet.zip" }
 		$expected = @($feed,$file)
+		if (!$mac) {
+			$expected += 'full_v1.0.3.zip'
+			$old = Join-Path $target 'OldRelease'
+			[void][IO.Directory]::CreateDirectory((Join-Path $old 'update'))
+			Set-Content (Join-Path $old 'generalupdate.manifest.json') '{"clientVersion":"1.0.3","mainAppName":"main","updateAppName":"updater"}'
+			Set-Content (Join-Path $old 'update-settings.json') '{}'
+			Set-Content (Join-Path $old 'main') 'new main'
+			Set-Content (Join-Path $old 'update/updater') 'new updater'
+		}
 		Set-Content (Join-Path $patches $file) "test payload $rid"
-		$record = @{ Version='1.0.3'; PacketName=$packet; Hash=(Get-FileHash (Join-Path $patches $file)).Hash }
+		$record = @{ Version='1.0.3'; PacketName=$packet; Url="https://example.test/$rid/$file"; Hash=(Get-FileHash (Join-Path $patches $file)).Hash }
 		if ($rid -eq 'osx-arm64') {
 			$delta = Join-Path $patches 'delta'
 			Set-Content $delta 'delta contents'
 			$deltaHash = (Get-FileHash $delta).Hash.ToLowerInvariant()
 			$name = "delta_v1.0.2_to_v1.0.3-$deltaHash.delta.dmg"
 			Move-Item -LiteralPath $delta -Destination (Join-Path $patches $name)
-			$record.Delta = @{ FromVersion='1.0.2'; Hash=$deltaHash }
+			$record.Delta = @{ FromVersion='1.0.2'; Hash=$deltaHash; Url="https://example.test/$rid/$name" }
 			$expected += $name
 		}
 		@(@{Version='1.0.2'},$record) | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $patches $feed)
@@ -107,7 +116,11 @@ function xcrun {
 		$archive = [IO.Compression.ZipFile]::OpenRead($zip)
 		try {
 			if (($archive.Entries.FullName -join ',') -cne ($expected -join ',')) { throw "Unexpected archive entries for $rid" }
+			$reader = [IO.StreamReader]::new($archive.GetEntry($feed).Open())
+			try { $delivery = @($reader.ReadToEnd() | ConvertFrom-Json) } finally { $reader.Dispose() }
+			if ($delivery.Count -ne 1 -or $delivery[0].Version -ne '1.0.3' -or (!$mac -and $delivery[0].PacketName -ne 'full_v1.0.3')) { throw '错误的交付清单' }
 			foreach ($entry in $archive.Entries) {
+				if ($entry.FullName -eq $feed) { continue }
 				$stream = $entry.Open()
 				try {
 					if ((Get-FileHash -InputStream $stream).Hash -ne (Get-FileHash (Join-Path $patches $entry.FullName)).Hash) { throw 'ZIP entry mismatch' }

@@ -8,8 +8,7 @@
 	[string]$SourceDirectory = $env:CLIENT_PUBLISH_SOURCE_DIRECTORY,
 	[bool]$BackupStagingRelease = $true,
 	[string]$PatchToolPath,
-	[scriptblock]$BeforeBaselineCommit,
-	[scriptblock]$AfterBaselineCommit
+	[ref]$DeferredUpload
 )
 
 $ErrorActionPreference = "Stop"
@@ -94,7 +93,6 @@ try {
 		if (-not $shouldGenerateUpgradePackage) { Write-Host "下一版本号不大于当前版本号，跳过升级包生成。" }
 		else { Write-Host "OldRelease 不存在或为空，首次发布跳过差分包生成。" }
 	}
-	if ($null -ne $BeforeBaselineCommit) { & $BeforeBaselineCommit }
 	if ((Test-Path -LiteralPath $oldDirectory) -and -not (Test-Path -LiteralPath $oldDirectory -PathType Container)) { throw "旧版本路径不是目录：$oldDirectory" }
 	Copy-Item -LiteralPath $stagingDirectory -Destination $preparedOldDirectory -Recurse -Force
 	if ($preparedPatchDirectory) {
@@ -133,7 +131,6 @@ try {
 			$change.Installed = $true
 		}
 	}
-	if ($null -ne $AfterBaselineCommit) { & $AfterBaselineCommit }
 } catch {
 	$failure = $_
 	try {
@@ -160,5 +157,5 @@ if (Test-Path -LiteralPath $patchBackupDirectory) { Remove-Item -LiteralPath $pa
 Write-Host "Linux 升级包处理完成：$oldDirectory"
 if ($BackupStagingRelease) { Backup-StagingRelease -StagingDirectory $stagingDirectory -Version $NextVersion }
 if ($shouldGenerateUpgradePackage -and $oldReleaseHasContent) {
-	Publish-DesktopArchive $RootDirectory $RuntimeIdentifier $CurrentVersion $NextVersion $null
+	Publish-DesktopArchive $RootDirectory $RuntimeIdentifier $CurrentVersion $NextVersion $DeferredUpload
 }
