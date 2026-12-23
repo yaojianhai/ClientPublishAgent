@@ -266,8 +266,20 @@ function Invoke-DesktopDeltaPackage {
 	$parent = [IO.Path]::GetDirectoryName($output)
 	$prepared = Join-Path $parent (".patch-" + [guid]::NewGuid().ToString("N"))
 	try {
+		# 从已验证的 Windows 1.0.16 基线起，更新器按相对路径定位并复核 SHA-256。
+		# 必须依据已安装版本判断。旧版及无法识别的基线仍执行工具默认的哈希冲突检查。
+		$deleteOptions = @()
+		$manifestPath = Join-Path $OldDirectory 'generalupdate.manifest.json'
+		if ([version]$CurrentVersion -ge [version]'1.0.16' -and [IO.File]::Exists($manifestPath)) {
+			$baseline = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
+			if ($baseline.clientVersion -ceq $CurrentVersion -and $baseline.mainAppName -ceq 'WarrenqF1.Desktop.exe' -and
+				$baseline.updateAppName -ceq 'WarrenqF1.Updater.exe' -and $baseline.updatePath -ceq 'update/' -and
+				[IO.File]::Exists((Join-Path $OldDirectory 'update/WarrenqF1.Updater.exe'))) {
+				$deleteOptions = @('--path-aware-deletes')
+			}
+		}
 		& $Tool --old-dir $OldDirectory --new-dir $StagingDirectory --output-dir $prepared --host $OssHost `
-			--current-version $CurrentVersion --next-version $NextVersion --suspicious-files include
+			--current-version $CurrentVersion --next-version $NextVersion --suspicious-files include @deleteOptions
 		if ($LASTEXITCODE -ne 0) { throw "GeneralUpdate.Tools.Cmd 执行失败，退出代码：$LASTEXITCODE" }
 		$package = "patch_v${CurrentVersion}_to_v${NextVersion}.zip"
 		$feed = Join-Path $output "oss_config.json"

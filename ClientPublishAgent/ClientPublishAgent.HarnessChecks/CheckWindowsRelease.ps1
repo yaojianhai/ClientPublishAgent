@@ -22,7 +22,44 @@ function Assert-Original {
 		(Test-Path (Join-Path $root 'back_1.0.1')) -or
 		(Test-Path (Join-Path $patches 'patch_v1.0.0_to_v1.0.1.zip'))) { throw 'Original release was changed.' }
 }
+function Test-PathAwareDeletes {
+	$baseline = Join-Path $root 'delta-baseline'
+	$next = Join-Path $root 'delta-target'
+	$work = Join-Path $root 'delta-out'
+	$tool = Join-Path $desktop 'win-package/GeneralUpdate.Tools.Cmd.exe'
+	$from = 'Addin/Office/packages/onlyoffice/9.4.0-develop/fonts/060'
+	$to = 'Addin/Office/packages/onlyoffice/9.4.0-ce/fonts/002'
+	$updater = 'update/WarrenqF1.Updater.exe'
+	foreach ($pair in @(@($baseline,$from), @($next,$to), @($baseline,'keep.bin'), @($next,'keep.bin'), @($baseline,$updater), @($next,$updater))) {
+		$file = Join-Path $pair[0] $pair[1]
+		[void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
+		[IO.File]::WriteAllText($file, '相同内容')
+	}
+	$manifest = @{mainAppName='WarrenqF1.Desktop.exe'; updateAppName='WarrenqF1.Updater.exe'; updatePath='update/'; clientVersion='1.0.15'}
+	$path = Join-Path $baseline 'generalupdate.manifest.json'
+	$manifest | ConvertTo-Json | Set-Content -LiteralPath $path
+	$argsForTool = @{Tool=$tool; OldDirectory=$baseline; StagingDirectory=$next; OutputDirectory=$work; OssHost='https://example.test/win-x64'}
+	# 不能根据目标版本开启新模式，也不能让不匹配的基线通过。
+	Test-Rejection { Invoke-DesktopDeltaPackage @argsForTool -CurrentVersion '1.0.15' -NextVersion '1.0.16' } '退出代码：2'
+	Test-Rejection { Invoke-DesktopDeltaPackage @argsForTool -CurrentVersion '1.0.16' -NextVersion '1.0.17' } '退出代码：2'
+	if (Test-Path $work) { throw '不兼容的基线不能生成差分包。' }
+	$manifest.clientVersion = '1.0.16'
+	$manifest | ConvertTo-Json | Set-Content -LiteralPath $path
+	$manifest.clientVersion = '1.0.17'
+	$manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $next 'generalupdate.manifest.json')
+	Invoke-DesktopDeltaPackage @argsForTool -CurrentVersion '1.0.16' -NextVersion '1.0.17'
+	$package = Join-Path $work 'patch_v1.0.16_to_v1.0.17.zip'
+	$zip = [IO.Compression.ZipFile]::OpenRead($package)
+	try {
+		$reader = [IO.StreamReader]::new($zip.GetEntry('generalupdate.delete.json').Open())
+		try { $deleted = @($reader.ReadToEnd() | ConvertFrom-Json) } finally { $reader.Dispose() }
+		if ($deleted.Count -ne 1 -or $deleted[0].RelativePath -cne $from -or
+			$deleted[0].Hash -ne (Get-FileHash -LiteralPath (Join-Path $baseline $from)).Hash -or
+			-not $zip.GetEntry($to) -or $zip.GetEntry('keep.bin')) { throw '同内容迁移的删除清单或补丁文件不正确。' }
+	} finally { $zip.Dispose() }
+}
 try {
+	Test-PathAwareDeletes
 	[void][IO.Directory]::CreateDirectory($stage)
 	[void][IO.Directory]::CreateDirectory($patches)
 	Set-Content (Join-Path $stage 'generalupdate.manifest.json') '{"clientVersion":"1.0.0"}'

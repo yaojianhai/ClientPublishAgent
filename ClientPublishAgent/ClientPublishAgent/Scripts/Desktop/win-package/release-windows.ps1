@@ -2,7 +2,8 @@
 	if (-not $Source -or -not [IO.File]::Exists((Join-Path $Stage 'WarrenqF1.Desktop.exe'))) { return }
 	$commit = & git -C $Source rev-parse HEAD
 	if ($LASTEXITCODE -ne 0) { return }
-	$dirty = & git -C $Source status --porcelain
+	# 差分工具单独构建，运行于客户端编译完成后。修改其源码不影响已暂存的客户端。
+	$dirty = & git -C $Source status --porcelain -- ':/' ':(exclude,top,glob)External/GeneralUpdate.Tools.Cmd/*.cs'
 	if ($LASTEXITCODE -ne 0 -or $dirty) { return }
 	. (Join-Path (Split-Path $PSScriptRoot) 'publish-openclaw.ps1')
 	$cache = Get-OpenClawArtifactDirectory (Split-Path $Stage)
