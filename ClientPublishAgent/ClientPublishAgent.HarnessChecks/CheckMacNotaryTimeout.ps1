@@ -69,9 +69,14 @@ if ($script:calls -ne 6 -or -not $message.Contains('12345678-1234-1234-1234-1234
 function xcrun {
     if ($args[1] -eq 'submit') { $global:LASTEXITCODE = 0; return '{"id":"12345678-1234-1234-1234-123456789abc"}' }
     $global:LASTEXITCODE = 0
+    if ($args[1] -eq 'log') {
+        $script:logId = $args[2]
+        return '{"issues":[{"severity":"error","path":"WarrenQ.Office.Host","architecture":"arm64","message":"Missing timestamp"}]}'
+    }
     return '{"status":"Invalid"}'
 }
 Expect-NotaryFailure 'Apple 未接受' | Out-Null
+if ($script:logId -ne '12345678-1234-1234-1234-123456789abc') { throw 'Missing rejection log.' }
 function xcrun {
     if ($args[1] -eq 'submit') {
         if ($args -contains '--no-s3-acceleration') { throw 'Accelerated submission must omit the non-acceleration flag.' }

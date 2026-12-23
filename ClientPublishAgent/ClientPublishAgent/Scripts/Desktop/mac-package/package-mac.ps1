@@ -111,6 +111,15 @@ function Wait-MacNotarySubmission {
 		throw "Apple 仍在处理 $Description 公证，提交 ID：$id。请稍后继续查询。"
 	}
 	if ($result.status -ne "Accepted") {
+		try {
+			$log = & xcrun notarytool log ($Id.ToString('D')) --keychain-profile $Profile 2>&1
+			if ($LASTEXITCODE -ne 0) { throw "notarytool log 退出代码 $LASTEXITCODE" }
+			$report = ConvertFrom-Json -InputObject ($log -join [Environment]::NewLine) -ErrorAction Stop
+			foreach ($issue in $report.issues) {
+				Write-Host "Apple 公证 [$($issue.severity)] $($issue.path) ($($issue.architecture))：$($issue.message)"
+			}
+		}
+		catch { Write-Host "读取 Apple 公证日志失败：$_" }
 		throw "Apple 未接受 $Description 公证，状态：$($result.status)。可用 xcrun notarytool log $id --keychain-profile `"$Profile`" 查询详情。"
 	}
 	Write-Host "Apple 已接受 $Description 公证（提交 ID：$id）。"
@@ -163,7 +172,20 @@ function Sign-OwnMacCode {
 	)
 	$updater = Join-Path $MacOsDirectory 'update/WarrenqF1.Updater'
 	$launcher = Join-Path $MacOsDirectory 'WarrenqAIEngine/Launcher/WarrenqAILauncher'
-	foreach ($executable in $updater, $launcher) {
+	$rid = if ($Architecture -eq 'arm64') { 'osx-arm64' } else { 'osx-x64' }
+	$tools = @($updater, $launcher)
+	$resources = Join-Path $AppBundle 'Contents/Resources'
+	if (Test-Path -LiteralPath $resources -PathType Container) {
+		foreach ($addin in Get-ChildItem -LiteralPath $resources -Directory -Force) {
+			if ($addin.Name -ne 'Addin') { continue }
+			$officeHost = Join-Path $addin.FullName "Office/host/$rid/WarrenQ.Office.Host"
+			if (Test-Path -LiteralPath $officeHost -PathType Leaf) {
+				Set-ExecutablePermission -Path $officeHost
+				$tools += $officeHost
+			}
+		}
+	}
+	foreach ($executable in $tools) {
 		Invoke-NativeCommand -Name 'codesign' -Arguments @('--force', '--options', 'runtime', '--timestamp', '--sign', $Identity, $executable)
 		Invoke-NativeCommand -Name 'codesign' -Arguments @('--verify', '--strict', $executable)
 	}
@@ -504,6 +526,18 @@ try {
 	Write-Host "使用 Developer ID 身份签名 macOS 应用：$SigningIdentity"
 	Sign-OwnMacCode -MacOsDirectory $macOsDirectory -AppBundle $appBundle -Identity $SigningIdentity -Architecture $expectedArchitecture
 	Invoke-NativeCommand -Name "codesign" -Arguments @("--verify", "--deep", "--strict", $appBundle)
+
+	# 深度验证不会覆盖 Resources 下作为普通资源封装的辅助程序。
+	foreach ($item in Get-ChildItem -LiteralPath $appBundle -File -Recurse -Force) {
+		if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+		if (-not (Test-MacMachOFile -Path $item.FullName)) { continue }
+		$type = & file -b -- $item.FullName
+		if ($LASTEXITCODE -ne 0) { throw "无法识别文件类型：$($item.FullName)" }
+		if (($type -join ' ') -notmatch 'Mach-O.*executable') { continue }
+		$requirement = 'anchor apple or (anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists)'
+		Write-Host "检查可执行文件分发签名：$($item.FullName)"
+		Invoke-NativeCommand -Name 'codesign' -Arguments @('--verify', '--strict', '--all-architectures', '-R', "=$requirement", $item.FullName)
+	}
 
 	$notarizationArchive = Join-Path $stagingDirectory "${applicationName}-notarization.zip"
 	Invoke-NativeCommand -Name "ditto" -Arguments @("-c", "-k", "--keepParent", $appBundle, $notarizationArchive)

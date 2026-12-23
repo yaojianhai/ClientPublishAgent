@@ -15,7 +15,7 @@ function Invoke-NativeCommand {
 }
 function Get-MacSigningTeamId {
     param($Path, $Architecture)
-    if ((Split-Path -Leaf $Path) -ne 'WarrenqF1.Updater' -or $Architecture -ne 'x86_64') { throw 'Wrong signature identity source.' }
+    if ((Split-Path -Leaf $Path) -ne 'WarrenqF1.Updater' -or $Architecture -notin @('x86_64','arm64')) { throw 'Wrong signature identity source.' }
     'TEAMID0001'
 }
 function Initialize-MacBundledNativeSignatures {
@@ -36,6 +36,23 @@ if ($targets[0] -ne '/app/Contents/MacOS/update/WarrenqF1.Updater' -or
 foreach ($command in $signs) {
     if ($command[1] -contains '--deep' -or $command[1] -notcontains 'runtime') { throw 'Unsafe signing options.' }
 }
+function Set-ExecutablePermission { param($Path) }
+$fixture = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+try {
+    foreach ($arch in 'arm64', 'x86_64') {
+        $relative = if ($arch -eq 'arm64') { 'AddIn/Office/host/osx-arm64' } else { 'Addin/Office/host/osx-x64' }
+        $bundle = Join-Path $fixture "$arch.app"
+        $target = Join-Path $bundle "Contents/Resources/$relative/WarrenQ.Office.Host"
+        New-Item -ItemType File -Path $target -Force | Out-Null
+        $script:commands = @()
+        Sign-OwnMacCode -MacOsDirectory (Join-Path $bundle 'Contents/MacOS') -AppBundle $bundle -Identity 'test identity' -Architecture $arch
+        $argsUsed = $script:commands[4][1]
+        if ($argsUsed[-1] -ne $target -or $argsUsed -notcontains '--timestamp' -or $argsUsed -notcontains 'runtime' -or
+            $argsUsed -notcontains '--sign' -or $script:commands[5][1] -notcontains '--verify' -or
+            $script:commands[-1][1][-1] -ne $bundle) { throw "Office Host signing failed for $arch" }
+    }
+}
+finally { Remove-Item -LiteralPath $fixture -Recurse -Force }
 foreach ($functionName in 'Get-MacSigningTeamId', 'Get-MacSupplementalSigningMode', 'Initialize-MacBundledNativeSignatures') {
     $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName }, $true)
     . ([scriptblock]::Create($definition.Extent.Text))
