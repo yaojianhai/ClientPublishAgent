@@ -12,7 +12,8 @@
 	[string]$NotaryKeychainProfile = $env:APPLE_NOTARY_PROFILE,
 	[string]$BundleIdentifier = "com.gildata.warrenqf1",
 	[string]$InstallerOutputDirectory,
-	[string]$ResumeDmgNotarization
+	[string]$ResumeDmgNotarization,
+	[ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test'
 )
 
 $ErrorActionPreference = "Stop"
@@ -80,7 +81,7 @@ try {
 		& $packageScript -ResumeDmgNotarization $ResumeDmgNotarization -OutputDirectory $packageOutput
 	} else {
 		& $packageScript -RuntimeIdentifier $RuntimeIdentifier -RootDirectory $RootDirectory -PublishDirectory $stagingDirectory `
-			-OutputDirectory $packageOutput -SigningIdentity $SigningIdentity -NotaryKeychainProfile $NotaryKeychainProfile -BundleIdentifier $BundleIdentifier
+			-OutputDirectory $packageOutput -SigningIdentity $SigningIdentity -NotaryKeychainProfile $NotaryKeychainProfile -BundleIdentifier $BundleIdentifier -ArtifactEnvironment $ArtifactEnvironment
 	}
 	if ($shouldGenerateUpgradePackage) {
 		Write-Host '[阶段] 生成 macOS 升级包'

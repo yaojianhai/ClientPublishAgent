@@ -27,9 +27,15 @@ try {
 	function Get-OpenClaw7ZipExecutable { return $fakeSevenZip }
 	function Get-OpenClawApiToken { return 'fixture-token' }
 	function Read-Host { param($Prompt) throw "Unexpected download prompt: $Prompt" }
+	$script:urls = @()
 	function Download-OpenClawArtifact {
 		param($Url, $DestinationPath, $ApiToken, $CurlExecutable)
 		$script:downloads += [IO.Path]::GetFileName($DestinationPath)
+		$script:urls += $Url
+		if ($Url -like '*/Release_local/*' -and $DestinationPath.EndsWith('.7z')) {
+			Set-Content -LiteralPath $DestinationPath -Value 'production-node'
+			return
+		}
 		if ($DestinationPath.EndsWith('.tgz')) { Copy-Item -LiteralPath $fixtureArchive -Destination $DestinationPath -Force }
 		else { Set-Content -LiteralPath $DestinationPath -Value 'downloaded-node' }
 	}
@@ -100,6 +106,32 @@ try {
 	& tar -czf $open -C $fixture package
 	Install-OpenClawRuntime -PublishDirectory $publish -AiServiceDirectory $service -RuntimeIdentifier $runtime
 	if (@(Get-Content (Join-Path $root 'compressions')).Count -ne 3) { throw 'Changed source was not recompressed.' }
+
+	$repo = 'https://repo.gildata.com/artifactory'
+	$expectedTest = @("$repo/Test_local/ai-data-agent/openclaw/openclaw-release.tgz", "$repo/Test_local/ai-data-agent/node_modules/node_modules.7z")
+	if (Compare-Object $expectedTest @($script:urls | Sort-Object -Unique) -CaseSensitive) { throw 'Test URLs changed.' }
+
+	$production = Join-Path $artifact 'Production'
+	$script:urls = @()
+	$testNode = [IO.File]::ReadAllText($node)
+	$testTree = Get-OpenClawTreeHash (Join-Path $artifact 'prepared')
+	$prodArgs = @{ PublishDirectory=$publish; AiServiceDirectory=$service; RuntimeIdentifier=$runtime; ArtifactEnvironment='Production' }
+	Install-OpenClawRuntime @prodArgs
+	$expectedProd = @("$repo/Release_local/ai-data-agent/openclaw/openclaw-master.tgz", "$repo/Release_local/ai-data-agent/node_modules/node_modules.7z")
+	if (($script:urls -join ',') -cne ($expectedProd -join ',')) { throw "Wrong production downloads: $script:urls" }
+	if (!(Test-Path -LiteralPath (Join-Path $production 'openclaw-master.tgz')) -or
+		!(Test-Path -LiteralPath (Join-Path $production 'prepared/package/dist.7z')) -or
+		[IO.File]::ReadAllText((Join-Path $service 'node_modules.7z')).Trim() -cne 'production-node') { throw 'Production cache not used.' }
+	$script:urls = @()
+	Install-OpenClawRuntime @prodArgs -PreparedArtifactDirectory $production
+	Install-OpenClawRuntime @prodArgs -RefreshOpenClaw $false -RefreshNodeModules $true
+	if (($script:urls -join ',') -cne $expectedProd[1]) { throw 'Production selective refresh failed.' }
+	try { Install-OpenClawRuntime @prodArgs -PreparedArtifactDirectory $artifact; throw 'Accepted test cache for production.' }
+	catch { if ($_.Exception.Message -notmatch '共享依赖目录与所选环境') { throw } }
+	$script:downloads = @()
+	Install-OpenClawRuntime -PublishDirectory $publish -AiServiceDirectory $service -RuntimeIdentifier $runtime
+	if ($script:downloads.Count -or [IO.File]::ReadAllText((Join-Path $service 'node_modules.7z')) -cne $testNode -or
+		(Get-OpenClawTreeHash (Join-Path $artifact 'prepared')) -cne $testTree) { throw 'Production changed the test cache.' }
 
 	$shared = Join-Path $root 'migration test/OpenClaw'
 	$oldWin = Join-Path $root 'migration test/win-x64/OpenClaw'

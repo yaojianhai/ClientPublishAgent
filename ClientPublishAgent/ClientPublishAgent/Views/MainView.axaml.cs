@@ -104,7 +104,7 @@ public partial class MainView : UserControl
                         ? upload.InstallerPending
                             ? $"{viewModel.SelectedSystem} {upload.Architecture} 升级包已上传。使用已校验的归档补做安装包，无需重新编译、公证或上传。是否继续？"
                             : $"将 {viewModel.SelectedSystem} {upload.Architecture} 升级包补传到 Artifactory 的 Release_local/WarrenqF1/Updates/。组合任务会在上传成功后继续制作安装包。是否继续？"
-                        : $"{viewModel.SelectedSystem} · {viewModel.SelectedReleaseType}\n" +
+                        : $"{viewModel.SelectedSystem} · {viewModel.SelectedReleaseType}\n共享依赖 · {viewModel.ArtifactEnvironmentLabel}\n" +
                         (viewModel.X64.Selected ? $"x64　{viewModel.X64.CurrentVersion} → {viewModel.X64.NextVersion}\n" : "") +
                         (viewModel.Arm64.Selected ? $"arm64　{viewModel.Arm64.CurrentVersion} → {viewModel.Arm64.NextVersion}\n" : "") +
                         (action == "notary" ? "校验原签名 DMG 及暂存目录，继续公证，不重新编译。" :

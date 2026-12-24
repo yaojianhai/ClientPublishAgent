@@ -17,7 +17,8 @@
 	[ValidateSet("", "true", "false")][string]$RefreshOpenClaw = "",
 	[string]$PreparedArtifactDirectory,
 	[switch]$ResumeFailed,
-	[ValidateSet("", "true", "false")][string]$RefreshNodeModules = ""
+	[ValidateSet("", "true", "false")][string]$RefreshNodeModules = "",
+	[ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test'
 )
 
 $ErrorActionPreference = "Stop"
@@ -44,6 +45,7 @@ $repoRoot = if ([string]::IsNullOrWhiteSpace($SourceDirectory)) { Split-Path -Pa
 $rootDirectory = if ([string]::IsNullOrWhiteSpace($runtimeIdentifierForRoot)) { throw "无法解析 macOS 运行时标识，无法确定发布根目录。" } else { Resolve-DesktopPublishRootDirectory -RuntimeIdentifier $runtimeIdentifierForRoot -RepositoryRoot $repoRoot -RootDirectory $RootDirectory }
 $publishParameters = @{ RootDirectory = $rootDirectory }
 $publishParameters.PublishAot = $publishAotEnabled
+$publishParameters.ArtifactEnvironment = $ArtifactEnvironment
 if ($RefreshOpenClaw -ne "") { $publishParameters.RefreshOpenClaw = $RefreshOpenClaw }
 if ($RefreshNodeModules -ne "") { $publishParameters.RefreshNodeModules = $RefreshNodeModules }
 if ($PreparedArtifactDirectory) { $publishParameters.PreparedArtifactDirectory = $PreparedArtifactDirectory }
@@ -66,6 +68,8 @@ if (-not [string]::IsNullOrWhiteSpace($SourceDirectory)) {
 }
 if (-not [string]::IsNullOrWhiteSpace($OssHost)) { $upgradeParameters.OssHost = $OssHost }
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) { $packageParameters.OutputDirectory = Join-Path $rootDirectory "output" } else { $packageParameters.OutputDirectory = $OutputDirectory }
+$packageParameters.ArtifactEnvironment = $ArtifactEnvironment
+$upgradeParameters.ArtifactEnvironment = $ArtifactEnvironment
 $packageParameters.SigningIdentity = $SigningIdentity
 $packageParameters.NotaryKeychainProfile = $NotaryKeychainProfile
 if (Test-Path -LiteralPath (Join-Path $rootDirectory "back_$NextVersion")) { throw "备份 back_$NextVersion 已存在，请检查版本号。" }
@@ -84,6 +88,11 @@ if ([IO.Directory]::Exists($rootDirectory)) {
 		$resume = $pending[0]
 		$state = Get-Content -LiteralPath $resume -Raw | ConvertFrom-Json
 		. (Join-Path $scriptsDirectory 'publish-openclaw.ps1')
+		# 旧版公证记录只可能使用测试制品。
+		$originalEnvironment = if ($state.ArtifactEnvironment) { $state.ArtifactEnvironment } else { 'Test' }
+		if ($originalEnvironment -ne $ArtifactEnvironment) {
+			throw "待公证的 DMG 使用 $originalEnvironment 环境依赖，与当前 $ArtifactEnvironment 不一致，请切回原环境继续公证。"
+		}
 		if ($state.Profile -cne $NotaryKeychainProfile -or $state.Identity -cne $SigningIdentity -or $state.Bundle -cne $BundleIdentifier -or
 			-not $state.StagingHash -or $state.StagingHash -cne (Get-OpenClawTreeHash $packageParameters.PublishDirectory)) {
 			throw "原签名配置或暂存内容无法匹配，请核对后使用 package-mac.ps1 -ResumeDmgNotarization 单独恢复：$resume"

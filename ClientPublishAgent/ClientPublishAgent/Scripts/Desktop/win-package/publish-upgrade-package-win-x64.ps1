@@ -13,7 +13,8 @@
 	[ValidateSet("", "true", "false")][string]$RefreshOpenClaw = "",
 	[string]$PreparedArtifactDirectory,
 	[switch]$ResumeFailed,
-	[ValidateSet("", "true", "false")][string]$RefreshNodeModules = ""
+	[ValidateSet("", "true", "false")][string]$RefreshNodeModules = "",
+	[ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test'
 )
 
 $ErrorActionPreference = "Stop"
@@ -27,6 +28,7 @@ if (-not $RootDirectory) { $RootDirectory = Get-WindowsPublishRootDirectory -Run
 $stagingDirectory = Join-Path $RootDirectory "StagingRelease"
 
 $publishParameters = @{ PublishAot = $publishAotEnabled; RuntimeIdentifier = $RuntimeIdentifier; RootDirectory = $RootDirectory; SourceDirectory = $SourceDirectory }
+$publishParameters.ArtifactEnvironment = $ArtifactEnvironment
 if ($RefreshOpenClaw -ne "") { $publishParameters.RefreshOpenClaw = $RefreshOpenClaw }
 if ($RefreshNodeModules -ne "") { $publishParameters.RefreshNodeModules = $RefreshNodeModules }
 if ($PreparedArtifactDirectory) { $publishParameters.PreparedArtifactDirectory = $PreparedArtifactDirectory }
@@ -42,7 +44,7 @@ try {
 	$options = "$RuntimeIdentifier|$CurrentVersion|$NextVersion|$PublishAot|$PackageType|$SourceDirectory"
 	if ($ResumeFailed -and [IO.File]::Exists($checkpoint) -and $RefreshOpenClaw -ne 'true' -and $RefreshNodeModules -ne 'true') {
 		Write-Host '[阶段] 校验上次编译结果'
-		$reuse = Test-WindowsRetry $checkpoint $options $SourceDirectory $stagingDirectory
+		$reuse = Test-WindowsRetry $checkpoint $options $SourceDirectory $stagingDirectory $ArtifactEnvironment
 	}
 	if (-not $reuse) {
 		if ([IO.File]::Exists($checkpoint)) { [IO.File]::Delete($checkpoint) }
@@ -53,7 +55,7 @@ try {
 		& $upgradeScript -CurrentVersion $CurrentVersion -NextVersion $NextVersion -RuntimeIdentifier $RuntimeIdentifier -RootDirectory $RootDirectory -PackageType $PackageType -OssHost $OssHost -DeferredUpload ([ref]$upload)
 	} catch {
 		$failure = $_
-		try { Save-WindowsRetry $checkpoint $options $SourceDirectory $stagingDirectory }
+		try { Save-WindowsRetry $checkpoint $options $SourceDirectory $stagingDirectory $ArtifactEnvironment }
 		catch { Write-Warning "无法保存重试记录：$_" }
 		throw $failure
 	}

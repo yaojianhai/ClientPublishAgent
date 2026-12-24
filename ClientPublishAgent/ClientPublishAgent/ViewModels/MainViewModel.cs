@@ -66,6 +66,11 @@ public partial class MainViewModel : ViewModelBase
     public bool IsBatch => X64.Selected && Arm64.Selected;
     public bool HasSelection => X64.Selected || Arm64.Selected;
     public string RunLabel => IsBatch ? "并行打包 x64 和 arm64" : HasSelection ? $"打包 {SelectedArchitecture}" : "请选择架构";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(ArtifactEnvironmentLabel))]
+    public partial bool UseProductionArtifacts { get; set; }
+    public string ArtifactEnvironmentLabel => UseProductionArtifacts ? "生产环境 · Release_local" : "测试环境 · Test_local";
+    private string OpenClawArchiveName => UseProductionArtifacts ? "openclaw-master.tgz" : "openclaw-release.tgz";
+    partial void OnUseProductionArtifactsChanged(bool value) => UpdateCache();
     [ObservableProperty] public partial bool RefreshOpenClaw { get; set; }
     [ObservableProperty] public partial bool RefreshNodeModules { get; set; }
 
@@ -111,7 +116,7 @@ public partial class MainViewModel : ViewModelBase
     public string MarketServerScriptsDirectory => Path.Combine(AppContext.BaseDirectory, "Scripts", "MarketServer");
     public string SourceDirectory => PackagingPathProvider.SourceDirectory;
     public bool IsMacOSSelected => SelectedSystem == "macOS";
-    public DesktopPackagingOptions GetDesktopPackagingOptions() => new(SelectedArchitecture, PublishAot, SigningIdentity.Trim(), NotaryKeychainProfile.Trim());
+    public DesktopPackagingOptions GetDesktopPackagingOptions() => new(SelectedArchitecture, PublishAot, SigningIdentity.Trim(), NotaryKeychainProfile.Trim(), UseProductionArtifacts);
     public MainViewModel() : this(new MacSigningSettingsStore()) { }
 
     public MainViewModel(MacSigningSettingsStore signingSettings)
@@ -200,7 +205,7 @@ public partial class MainViewModel : ViewModelBase
         var command = TaskCatalog.Get(plugin).Prepare(new PluginRequest(plugin, DesktopScriptsDirectory, runtime,
             current.ToString(), next.ToString(), "", source, type, PublishAot, SigningIdentity.Trim(), NotaryKeychainProfile.Trim(),
             RefreshOpenClaw: IsBatch ? null : RefreshOpenClaw,
-            RefreshNodeModules: IsBatch ? null : RefreshNodeModules));
+            RefreshNodeModules: IsBatch ? null : RefreshNodeModules, UseProductionArtifacts: UseProductionArtifacts));
         if (_resume && !IsBatch && TaskCatalog.Host is NativeHost.Windows or NativeHost.MacOS)
             command = command with { Arguments = [.. command.Arguments, "-ResumeFailed"] };
         target.OutputPath = command.OutputRoot;
@@ -243,13 +248,13 @@ public partial class MainViewModel : ViewModelBase
     {
         try
         {
-            CachePath = TaskCatalog.GetDesktopArtifactDirectory(X64.OutputPath);
+            CachePath = TaskCatalog.GetDesktopArtifactDirectory(X64.OutputPath, UseProductionArtifacts);
             string Describe(string file)
             {
                 var item = new FileInfo(Path.Combine(CachePath, file));
                 return item.Exists && item.Length > 0 ? $"{item.Length / 1048576d:N1} MiB" : "待准备";
             }
-            CacheStatus = $"OpenClaw  {Describe("openclaw-release.tgz")}   ·   node_modules  {Describe("node_modules.7z")}";
+            CacheStatus = $"OpenClaw  {Describe(OpenClawArchiveName)}   ·   node_modules  {Describe("node_modules.7z")}";
         }
         catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException)
         {
@@ -377,8 +382,9 @@ public partial class MainViewModel : ViewModelBase
                     if (!File.Exists(Path.Combine(source, project))) throw new FileNotFoundException("未找到项目：" + project);
             }
             var plans = targets.Select(t => PrepareTarget(t, source)).ToArray();
-            var cache = TaskCatalog.GetDesktopArtifactDirectory(plans[0].Command.OutputRoot);
-            var downloadOpenClaw = RefreshOpenClaw || !File.Exists(Path.Combine(cache, "openclaw-release.tgz"));
+            AppendLog($"共享依赖 · {ArtifactEnvironmentLabel} · {OpenClawArchiveName} / node_modules.7z");
+            var cache = TaskCatalog.GetDesktopArtifactDirectory(plans[0].Command.OutputRoot, UseProductionArtifacts);
+            var downloadOpenClaw = RefreshOpenClaw || !File.Exists(Path.Combine(cache, OpenClawArchiveName));
             var downloadModules = RefreshNodeModules || !File.Exists(Path.Combine(cache, "node_modules.7z"));
             var prepared = File.Exists(Path.Combine(cache, "prepared", "cache.json"));
             foreach (var (target, plan) in targets.Zip(plans))

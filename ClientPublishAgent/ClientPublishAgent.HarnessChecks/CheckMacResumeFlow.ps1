@@ -40,6 +40,8 @@ $state = @{Current=$CurrentVersion;Next=$NextVersion;Installer=$Installer}
 '@
 	$params = @{ CurrentVersion='1.0.0'; NextVersion='1.0.1'; RootDirectory=$root; SigningIdentity='fixture'; NotaryKeychainProfile='test'; RuntimeIdentifier='osx-arm64'; PackageType='upgrade-installer'; OssHost='https://example.test/osx-arm64' }
 	try { & $wrapper @params; throw 'duplicate accepted' } catch { if ($_.Exception.Message -notmatch '继续公证') { throw } }
+	try { & $wrapper @params -ResumeFailed -ArtifactEnvironment Production; throw 'wrong environment accepted' }
+	catch { if ($_.Exception.Message -notmatch '环境依赖') { throw } }
 	Set-Content (Join-Path $stage 'unexpected') 'modified'
 	try { & $wrapper @params -ResumeFailed; throw 'changed staging accepted' } catch { if ($_.Exception.Message -notmatch '暂存内容无法匹配') { throw } }
 	Remove-Item -LiteralPath (Join-Path $stage 'unexpected')

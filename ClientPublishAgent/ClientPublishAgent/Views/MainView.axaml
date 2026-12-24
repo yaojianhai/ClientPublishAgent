@@ -36,8 +36,15 @@
                             <TextBlock Text="共享依赖" FontWeight="SemiBold" VerticalAlignment="Center" />
                             <Button Grid.Column="1" Content="打开缓存目录" Tag="{Binding CachePath}" Click="OpenPath" Padding="10,4" />
                         </Grid>
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                            <CheckBox x:Name="UseProductionArtifactsInput" Content="使用生产环境"
+                                      IsChecked="{Binding UseProductionArtifacts, Mode=TwoWay}"
+                                      ToolTip.Tip="同时切换 OpenClaw 和 node_modules 的下载来源，不改变升级包上传地址。" />
+                            <TextBlock Grid.Column="1" Text="{Binding ArtifactEnvironmentLabel}" VerticalAlignment="Center"
+                                       HorizontalAlignment="Right" FontSize="13" FontWeight="SemiBold" />
+                        </Grid>
                         <TextBlock Text="{Binding CacheStatus}" TextWrapping="Wrap" FontSize="13" ToolTip.Tip="{Binding CachePath}" />
-                        <TextBlock Text="默认复用缓存，缺失时自动下载。" FontSize="13" Opacity="0.75" />
+                        <TextBlock Text="各环境独立缓存，缺失时自动下载。" FontSize="13" Opacity="0.75" />
                         <CheckBox x:Name="RefreshOpenClawInput" Content="重新下载 OpenClaw" IsChecked="{Binding RefreshOpenClaw, Mode=TwoWay}" />
                         <CheckBox x:Name="RefreshNodeModulesInput" IsChecked="{Binding RefreshNodeModules, Mode=TwoWay}"><TextBlock Text="重新下载 node_modules" /></CheckBox>
                     </StackPanel>

@@ -17,7 +17,8 @@ param(
 
 	[string]$ResumeDmgNotarization,
 
-	[switch]$RetryDmgSubmission
+	[switch]$RetryDmgSubmission,
+	[ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test'
 )
 
 $ErrorActionPreference = "Stop"
@@ -576,7 +577,7 @@ try {
 	Invoke-NativeCommand -Name "codesign" -Arguments @("--verify", "--strict", $pendingDmgFile)
 	Write-Host '[阶段] 等待 DMG 公证'
 	. (Join-Path (Split-Path -Parent $PSScriptRoot) 'publish-openclaw.ps1')
-	$checkpointPath = New-MacDmgNotaryCheckpoint -DmgPath $pendingDmgFile -RootDirectory $RootDirectory -Profile $NotaryKeychainProfile -Identity $SigningIdentity -Bundle $BundleIdentifier -StagingHash (Get-OpenClawTreeHash $PublishDirectory)
+	$checkpointPath = New-MacDmgNotaryCheckpoint -DmgPath $pendingDmgFile -RootDirectory $RootDirectory -Profile $NotaryKeychainProfile -Identity $SigningIdentity -Bundle $BundleIdentifier -StagingHash (Get-OpenClawTreeHash $PublishDirectory) -ArtifactEnvironment $ArtifactEnvironment
 	Complete-MacDmgNotarization -CheckpointPath $checkpointPath -OutputDirectory $OutputDirectory
 }
 finally {

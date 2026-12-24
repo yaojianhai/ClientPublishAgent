@@ -7,10 +7,10 @@ using System.Text.RegularExpressions;
 namespace ClientPublishAgent.Services;
 
 public enum NativeHost { Windows, Linux, MacOS }
-public sealed record DesktopPackagingOptions(string Architecture, bool PublishAot, string SigningIdentity, string NotaryKeychainProfile);
-public sealed record PluginRequest(string Task, string ScriptsRoot, string RuntimeIdentifier, string CurrentVersion, string NextVersion, string OssHost, string SourceDirectory = "", string PackageType = "upgrade-installer", bool PublishAot = true, string? SigningIdentity = null, string? NotaryKeychainProfile = null, bool? RefreshOpenClaw = null, bool? RefreshNodeModules = null);
+public sealed record DesktopPackagingOptions(string Architecture, bool PublishAot, string SigningIdentity, string NotaryKeychainProfile, bool UseProductionArtifacts = false);
+public sealed record PluginRequest(string Task, string ScriptsRoot, string RuntimeIdentifier, string CurrentVersion, string NextVersion, string OssHost, string SourceDirectory = "", string PackageType = "upgrade-installer", bool PublishAot = true, string? SigningIdentity = null, string? NotaryKeychainProfile = null, bool? RefreshOpenClaw = null, bool? RefreshNodeModules = null, bool UseProductionArtifacts = false);
 public sealed record PluginCommand(string Executable, IReadOnlyList<string> Arguments, string Directory, string OutputRoot,
-    string? ScriptPath = null, string? SourceDirectory = null);
+    string? ScriptPath = null, string? SourceDirectory = null, bool UseProductionArtifacts = false);
 public interface ITaskPlugin
 {
     string Id { get; }
@@ -24,13 +24,14 @@ public static class TaskCatalog
     public static NativeHost Host => OperatingSystem.IsWindows() ? NativeHost.Windows :
         OperatingSystem.IsMacOS() ? NativeHost.MacOS : NativeHost.Linux;
 
-    public static string GetDesktopArtifactDirectory(string outputRoot)
+    public static string GetDesktopArtifactDirectory(string outputRoot, bool useProductionArtifacts = false)
     {
         // Windows 旧配置也允许直接指定公共根目录，此时不能再向上越过项目目录。
         var root = new DirectoryInfo(outputRoot);
         if (Regex.IsMatch(root.Name, @"^(win|osx|linux)-(x64|arm64)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
             root = root.Parent ?? root;
-        return Path.Combine(root.FullName, "OpenClaw");
+        var cache = Path.Combine(root.FullName, "OpenClaw");
+        return useProductionArtifacts ? Path.Combine(cache, "Production") : cache;
     }
 
     public static string GetDesktopOutputRoot(string taskId, string scriptsRoot, string runtimeIdentifier)
@@ -143,6 +144,7 @@ public static class TaskCatalog
             args.AddRange(["-RuntimeIdentifier", request.RuntimeIdentifier, "-PackageType", packageType]);
             if (id is "windows-package" or "linux-package" or "macos-package")
                 args.AddRange(["-PublishAot", request.PublishAot.ToString().ToLowerInvariant()]);
+            if (request.UseProductionArtifacts) args.AddRange(["-ArtifactEnvironment", "Production"]);
             if (request.RefreshOpenClaw.HasValue != request.RefreshNodeModules.HasValue)
                 throw new ArgumentException("Both artifact download choices must be specified together.");
             if (request.RefreshOpenClaw.HasValue)
@@ -157,7 +159,7 @@ public static class TaskCatalog
             args.AddRange(["-OssHost", ossHost]);
             var root = GetDesktopOutputRoot(id, request.ScriptsRoot, request.RuntimeIdentifier);
             args.AddRange(["-RootDirectory", root]);
-            return new PluginCommand(shell, args, directory, root, path, sourceDirectory);
+            return new PluginCommand(shell, args, directory, root, path, sourceDirectory, request.UseProductionArtifacts);
         }
     }
     private sealed class MarketServerPlugin : ITaskPlugin

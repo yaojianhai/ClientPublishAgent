@@ -2,7 +2,8 @@
 	[Parameter(Mandatory)][string]$SourceDirectory,
 	[Parameter(Mandatory)][string]$ArtifactDirectory,
 	[ValidateSet('true','false')][string]$RefreshOpenClaw = 'false',
-	[ValidateSet('true','false')][string]$RefreshNodeModules = 'false'
+	[ValidateSet('true','false')][string]$RefreshNodeModules = 'false',
+	[ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,5 +16,5 @@ if ([Console]::IsOutputRedirected -and [Environment]::OSVersion.Platform -eq [Pl
 Sync-DesktopSource -SourceDirectory $SourceDirectory
 
 # 两个子进程只读取准备好的共享压缩包。
-Sync-OpenClawArchives $ArtifactDirectory ($RefreshOpenClaw -eq 'true') ($RefreshNodeModules -eq 'true')
-Assert-OpenClawArchives $ArtifactDirectory
+Sync-OpenClawArchives $ArtifactDirectory ($RefreshOpenClaw -eq 'true') ($RefreshNodeModules -eq 'true') $ArtifactEnvironment
+Assert-OpenClawArchives $ArtifactDirectory $ArtifactEnvironment

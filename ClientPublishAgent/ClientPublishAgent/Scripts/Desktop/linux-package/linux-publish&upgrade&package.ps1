@@ -17,7 +17,8 @@
 	[string]$PreparedArtifactDirectory,
 	[ValidateSet("", "true", "false")][string]$RefreshNodeModules = "",
 	[ValidateSet("true", "false")]
-	[string]$PublishAot = "true"
+	[string]$PublishAot = "true",
+	[ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test'
 )
 
 $ErrorActionPreference = "Stop"
@@ -30,6 +31,7 @@ $NextVersion = Read-LinuxSemanticVersion -Prompt "请输入下一版本号" -Val
 $publishScript = Join-Path $PSScriptRoot "publish-linux.ps1"
 $upgradeScript = Join-Path $PSScriptRoot "linux-upgrade&package.ps1"
 $publishParameters = @{ DownloadOpenClaw = $DownloadOpenClaw; DownloadNodeModules = $DownloadNodeModules; PublishAot = $publishAotEnabled }
+$publishParameters.ArtifactEnvironment = $ArtifactEnvironment
 if ($RefreshOpenClaw -ne "") { $publishParameters.RefreshOpenClaw = $RefreshOpenClaw }
 if ($RefreshNodeModules -ne "") { $publishParameters.RefreshNodeModules = $RefreshNodeModules }
 if ($PreparedArtifactDirectory) { $publishParameters.PreparedArtifactDirectory = $PreparedArtifactDirectory }

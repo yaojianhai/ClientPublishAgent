@@ -124,12 +124,15 @@ public sealed class PowerShellTaskRunner
 			Path.TrimEndingDirectorySeparator(Path.GetFullPath(arm64.OutputRoot)), StringComparison.OrdinalIgnoreCase))
 			throw new ArgumentException("两个架构不能使用相同的输出目录。");
 		var scripts = Directory.GetParent(x64.Directory)!.FullName;
-		var cache = TaskCatalog.GetDesktopArtifactDirectory(x64.OutputRoot);
+		if (x64.UseProductionArtifacts != arm64.UseProductionArtifacts)
+			throw new ArgumentException("两个架构必须使用同一依赖环境。");
+		var cache = TaskCatalog.GetDesktopArtifactDirectory(x64.OutputRoot, x64.UseProductionArtifacts);
 		var env = new Dictionary<string, string?> { ["CLIENT_PUBLISH_SOURCE_DIRECTORY"] = x64.SourceDirectory };
 		var prepare = new List<string> { "-NoProfile", "-NonInteractive" };
 		if (OperatingSystem.IsWindows()) prepare.AddRange(["-ExecutionPolicy", "Bypass"]);
 		prepare.AddRange(["-File", Path.Combine(scripts, "prepare-desktop-batch.ps1"),
 			"-SourceDirectory", x64.SourceDirectory, "-ArtifactDirectory", cache,
+			"-ArtifactEnvironment", x64.UseProductionArtifacts ? "Production" : "Test",
 			"-RefreshOpenClaw", refreshOpenClaw ? "true" : "false",
 			"-RefreshNodeModules", refreshNodeModules ? "true" : "false"]);
 

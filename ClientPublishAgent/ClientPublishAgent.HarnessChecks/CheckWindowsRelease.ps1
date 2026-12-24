@@ -108,6 +108,13 @@ try {
 	$checkpoint = Join-Path $root '.windows-retry.json'
 	Save-WindowsRetry $checkpoint 'settings' $root $stage
 	if (-not (Test-WindowsRetry $checkpoint 'settings' $root $stage)) { throw 'Matching checkpoint not reusable.' }
+	$production = Join-Path $cache 'Production'
+	[void][IO.Directory]::CreateDirectory($production)
+	Copy-Item -LiteralPath (Join-Path $cache 'openclaw-release.tgz') -Destination (Join-Path $production 'openclaw-master.tgz')
+	Copy-Item -LiteralPath (Join-Path $cache 'node_modules.7z') -Destination $production
+	if (Test-WindowsRetry $checkpoint 'settings' $root $stage Production) { throw 'Test checkpoint used for production.' }
+	Save-WindowsRetry "$checkpoint.prod" 'settings' $root $stage Production
+	if (!(Test-WindowsRetry "$checkpoint.prod" 'settings' $root $stage Production)) { throw 'Production checkpoint not reusable.' }
 	if (Test-WindowsRetry $checkpoint 'new settings' $root $stage) { throw 'Changed settings accepted.' }
 	$script:dirty = $true
 	if (Test-WindowsRetry $checkpoint 'settings' $root $stage) { throw 'Dirty source accepted.' }

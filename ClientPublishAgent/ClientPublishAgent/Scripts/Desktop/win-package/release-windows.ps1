@@ -1,4 +1,4 @@
-﻿function Get-WindowsRetryFingerprint($Options, $Source, $Stage) {
+﻿function Get-WindowsRetryFingerprint($Options, $Source, $Stage, [ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test') {
 	if (-not $Source -or -not [IO.File]::Exists((Join-Path $Stage 'WarrenqF1.Desktop.exe'))) { return }
 	$commit = & git -C $Source rev-parse HEAD
 	if ($LASTEXITCODE -ne 0) { return }
@@ -6,27 +6,28 @@
 	$dirty = & git -C $Source status --porcelain -- ':/' ':(exclude,top,glob)External/GeneralUpdate.Tools.Cmd/*.cs'
 	if ($LASTEXITCODE -ne 0 -or $dirty) { return }
 	. (Join-Path (Split-Path $PSScriptRoot) 'publish-openclaw.ps1')
-	$cache = Get-OpenClawArtifactDirectory (Split-Path $Stage)
-	$parts = @($Options, $commit, (Get-OpenClawTreeHash $Stage))
-	foreach ($path in (Join-Path $cache 'openclaw-release.tgz'), (Join-Path $cache 'node_modules.7z'),
+	$cache = Get-OpenClawArtifactDirectory (Split-Path $Stage) $ArtifactEnvironment
+	$repository = Get-OpenClawArtifactSource $cache $ArtifactEnvironment
+	$parts = @($Options, $ArtifactEnvironment, $commit, (Get-OpenClawTreeHash $Stage))
+	foreach ($path in (Join-Path $cache ([IO.Path]::GetFileName($repository.OpenClawUrl))), (Join-Path $cache 'node_modules.7z'),
 		(Join-Path $PSScriptRoot 'publish-win-x64.ps1'), (Join-Path (Split-Path $PSScriptRoot) 'publish-openclaw.ps1')) {
 		$parts += (Get-FileHash -LiteralPath $path).Hash
 	}
 	return ($parts -join '|')
 }
 
-function Save-WindowsRetry($Path, $Options, $Source, $Stage) {
-	$fingerprint = Get-WindowsRetryFingerprint $Options $Source $Stage
+function Save-WindowsRetry($Path, $Options, $Source, $Stage, [ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test') {
+	$fingerprint = Get-WindowsRetryFingerprint $Options $Source $Stage $ArtifactEnvironment
 	if ($fingerprint) {
 		@{ Fingerprint=$fingerprint } | ConvertTo-Json | Set-Content -LiteralPath $Path -Encoding utf8
 		Write-Host '已记录编译结果，重试时将校验后复用。'
 	}
 }
 
-function Test-WindowsRetry($Path, $Options, $Source, $Stage) {
+function Test-WindowsRetry($Path, $Options, $Source, $Stage, [ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test') {
 	try {
 		$saved = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
-		$actual = Get-WindowsRetryFingerprint $Options $Source $Stage
+		$actual = Get-WindowsRetryFingerprint $Options $Source $Stage $ArtifactEnvironment
 		return $actual -and $saved.Fingerprint -ceq $actual
 	} catch { Write-Warning "上次结果无法校验，将重新编译：$_"; return $false }
 }

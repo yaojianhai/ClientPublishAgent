@@ -159,13 +159,36 @@ function Should-Download-OpenClawArtifact {
 }
 
 function Get-OpenClawArtifactDirectory {
-	param([Parameter(Mandatory)][string]$OutputRoot)
+	param([Parameter(Mandatory)][string]$OutputRoot, [ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test')
 	# 与 TaskCatalog.GetDesktopArtifactDirectory 一致，只去掉平台架构目录。
 	$directory = [IO.DirectoryInfo]::new($OutputRoot)
 	if ($directory.Name -match '^(win|osx|linux)-(x64|arm64)$' -and $directory.Parent) {
 		$directory = $directory.Parent
 	}
-	return Join-Path $directory.FullName 'OpenClaw'
+	$cache = Join-Path $directory.FullName 'OpenClaw'
+	if ($ArtifactEnvironment -eq 'Production') { return Join-Path $cache 'Production' }
+	return $cache
+}
+
+function Get-OpenClawArtifactSource {
+	param([Parameter(Mandatory)][string]$ArtifactDirectory, [ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test')
+	# 两个环境的 node_modules 同名，拒绝向另一环境的共享目录写入或从中读取。
+	$production = $ArtifactEnvironment -eq 'Production'
+	if (([IO.DirectoryInfo]::new($ArtifactDirectory).Name -eq 'Production') -ne $production) {
+		throw "共享依赖目录与所选环境 $ArtifactEnvironment 不匹配：$ArtifactDirectory"
+	}
+	if ($production) {
+		return @{
+			Label = '生产环境'
+			OpenClawUrl = 'https://repo.gildata.com/artifactory/Release_local/ai-data-agent/openclaw/openclaw-master.tgz'
+			NodeModulesUrl = 'https://repo.gildata.com/artifactory/Release_local/ai-data-agent/node_modules/node_modules.7z'
+		}
+	}
+	return @{
+		Label = '测试环境'
+		OpenClawUrl = 'https://repo.gildata.com/artifactory/Test_local/ai-data-agent/openclaw/openclaw-release.tgz'
+		NodeModulesUrl = 'https://repo.gildata.com/artifactory/Test_local/ai-data-agent/node_modules/node_modules.7z'
+	}
 }
 
 function Import-LegacyOpenClawArchive {
@@ -202,17 +225,20 @@ function Sync-OpenClawArchives {
 	param(
 		[Parameter(Mandatory)][string]$ArtifactDirectory,
 		[Nullable[bool]]$DownloadOpenClaw = $null,
-		[Nullable[bool]]$DownloadNodeModules = $null
+		[Nullable[bool]]$DownloadNodeModules = $null,
+		[ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test'
 	)
-	$openClawPackageUrl = "https://repo.gildata.com/artifactory/Test_local/ai-data-agent/openclaw/openclaw-release.tgz"
-	$nodeModulesPackageUrl = "https://repo.gildata.com/artifactory/Test_local/ai-data-agent/node_modules/node_modules.7z"
-	$openClawArchivePath = Join-Path $artifactDirectory "openclaw-release.tgz"
+	$repository = Get-OpenClawArtifactSource $ArtifactDirectory $ArtifactEnvironment
+	$openClawArchivePath = Join-Path $artifactDirectory ([IO.Path]::GetFileName($repository.OpenClawUrl))
 	$nodeModulesArchivePath = Join-Path $artifactDirectory "node_modules.7z"
 	Write-Host '[阶段] 准备共享依赖'
-	Write-Host "共享依赖目录：$ArtifactDirectory"
+	Write-Host "共享依赖目录（$($repository.Label)）：$ArtifactDirectory"
 	[void][IO.Directory]::CreateDirectory($ArtifactDirectory)
-	if (-not $DownloadOpenClaw) { Import-LegacyOpenClawArchive $openClawArchivePath }
-	if (-not $DownloadNodeModules) { Import-LegacyOpenClawArchive $nodeModulesArchivePath }
+	# 旧版架构目录只存放测试制品，生产环境缺失时必须从 Release_local 下载。
+	if ($ArtifactEnvironment -eq 'Test') {
+		if (-not $DownloadOpenClaw) { Import-LegacyOpenClawArchive $openClawArchivePath }
+		if (-not $DownloadNodeModules) { Import-LegacyOpenClawArchive $nodeModulesArchivePath }
+	}
 	$downloadOpenClawPackage = Should-Download-OpenClawArtifact -ArchivePath $openClawArchivePath -Redownload $DownloadOpenClaw
 	$downloadNodeModulesPackage = Should-Download-OpenClawArtifact -ArchivePath $nodeModulesArchivePath -Redownload $DownloadNodeModules
 	if ($downloadOpenClawPackage -or $downloadNodeModulesPackage) {
@@ -221,18 +247,19 @@ function Sync-OpenClawArchives {
 		$curlExecutable = Get-OpenClawExecutable -Names $curlNames -DisplayName "curl"
 		if ($downloadOpenClawPackage) {
 			Write-Host '[阶段] 下载 OpenClaw'
-			Download-OpenClawArtifact -Url $openClawPackageUrl -DestinationPath $openClawArchivePath -ApiToken $apiToken -CurlExecutable $curlExecutable
+			Download-OpenClawArtifact -Url $repository.OpenClawUrl -DestinationPath $openClawArchivePath -ApiToken $apiToken -CurlExecutable $curlExecutable
 		}
 		if ($downloadNodeModulesPackage) {
 			Write-Host '[阶段] 下载 node_modules'
-			Download-OpenClawArtifact -Url $nodeModulesPackageUrl -DestinationPath $nodeModulesArchivePath -ApiToken $apiToken -CurlExecutable $curlExecutable
+			Download-OpenClawArtifact -Url $repository.NodeModulesUrl -DestinationPath $nodeModulesArchivePath -ApiToken $apiToken -CurlExecutable $curlExecutable
 		}
 	}
 }
 
 function Assert-OpenClawArchives {
-	param([Parameter(Mandatory)][string]$ArtifactDirectory)
-	foreach ($name in 'openclaw-release.tgz', 'node_modules.7z') {
+	param([Parameter(Mandatory)][string]$ArtifactDirectory, [ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test')
+	$repository = Get-OpenClawArtifactSource $ArtifactDirectory $ArtifactEnvironment
+	foreach ($name in ([IO.Path]::GetFileName($repository.OpenClawUrl)), 'node_modules.7z') {
 		$path = Join-Path $ArtifactDirectory $name
 		if (-not [IO.File]::Exists($path) -or [IO.FileInfo]::new($path).Length -eq 0) {
 			throw "共享压缩包缺失或为空：$path"
@@ -295,7 +322,8 @@ function New-OpenClawPackage($OpenClawArchivePath, $OpenClawExtractDirectory, $S
 	}
 }
 
-function Copy-PreparedOpenClaw($ArtifactDirectory, $SevenZipExecutable, $AiServiceDirectory) {
+function Copy-PreparedOpenClaw($ArtifactDirectory, $SevenZipExecutable, $AiServiceDirectory, [ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test') {
+	$repository = Get-OpenClawArtifactSource $ArtifactDirectory $ArtifactEnvironment
 	# 同一台机器上的两个架构只加工一次。锁随进程退出释放，临时目录不作为缓存读取。
 	$deadline = [DateTime]::UtcNow.AddMinutes(10)
 	$lockPath = Join-Path $ArtifactDirectory '.prepare.lock'
@@ -309,7 +337,7 @@ function Copy-PreparedOpenClaw($ArtifactDirectory, $SevenZipExecutable, $AiServi
 		}
 	}
 	try {
-		$source = Join-Path $ArtifactDirectory 'openclaw-release.tgz'
+		$source = Join-Path $ArtifactDirectory ([IO.Path]::GetFileName($repository.OpenClawUrl))
 		$node = Join-Path $ArtifactDirectory 'node_modules.7z'
 		$key = 'v1-mx5-mtmoff-' + (Get-FileHash -LiteralPath $source).Hash + '-' + (Get-FileHash -LiteralPath $SevenZipExecutable).Hash
 		$nodeHash = (Get-FileHash -LiteralPath $node).Hash
@@ -377,19 +405,20 @@ function Install-OpenClawRuntime {
 		[Nullable[bool]]$DownloadNodeModules = $null,
 		[Nullable[bool]]$RefreshOpenClaw = $null,
 		[Nullable[bool]]$RefreshNodeModules = $null,
-		[string]$PreparedArtifactDirectory
+		[string]$PreparedArtifactDirectory,
+		[ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test'
 	)
 
 	if ($PreparedArtifactDirectory) {
 		$artifactDirectory = $PreparedArtifactDirectory
-		Assert-OpenClawArchives $artifactDirectory
+		Assert-OpenClawArchives $artifactDirectory $ArtifactEnvironment
 	} else {
-		$artifactDirectory = Get-OpenClawArtifactDirectory -OutputRoot (Split-Path -Path $PublishDirectory -Parent)
+		$artifactDirectory = Get-OpenClawArtifactDirectory -OutputRoot (Split-Path -Path $PublishDirectory -Parent) -ArtifactEnvironment $ArtifactEnvironment
 		if ($null -ne $RefreshOpenClaw -or $null -ne $RefreshNodeModules) {
 			if ($null -eq $RefreshOpenClaw -or $null -eq $RefreshNodeModules) { throw "必须同时指定 OpenClaw 和 node_modules 的下载选项。" }
-			Sync-OpenClawArchives $artifactDirectory $RefreshOpenClaw $RefreshNodeModules
+			Sync-OpenClawArchives $artifactDirectory $RefreshOpenClaw $RefreshNodeModules $ArtifactEnvironment
 		} else {
-			Sync-OpenClawArchives $artifactDirectory $DownloadOpenClaw $DownloadNodeModules
+			Sync-OpenClawArchives $artifactDirectory $DownloadOpenClaw $DownloadNodeModules $ArtifactEnvironment
 			if ($null -ne $DownloadOpenClaw -and -not [bool]$DownloadOpenClaw) {
 				Write-Host "未选择下载 OpenClaw 运行包，跳过解压和 dist 压缩。"
 				return
@@ -411,7 +440,7 @@ function Install-OpenClawRuntime {
 	}
 	$sevenZipExecutable = Get-OpenClaw7ZipExecutable -RuntimeIdentifier $compressionRuntimeIdentifier
 	Write-Host '[阶段] 部署 OpenClaw 和 Node'
-	Copy-PreparedOpenClaw $artifactDirectory $sevenZipExecutable $AiServiceDirectory
+	Copy-PreparedOpenClaw $artifactDirectory $sevenZipExecutable $AiServiceDirectory $ArtifactEnvironment
 	$engineDirectory = Split-Path -Path $AiServiceDirectory -Parent
 	$sevenZipTargetPath = Join-Path $engineDirectory $(if ($RuntimeIdentifier -like "win-*") { "7za.exe" } else { "7zz" })
 	$sevenZipRuntimeExecutable = $sevenZipExecutable

@@ -9,7 +9,8 @@
 	[string]$PreparedArtifactDirectory,
 	[ValidateSet("", "true", "false")][string]$RefreshNodeModules = "",
 	[ValidateSet("true", "false")]
-	[string]$PublishAot = "true"
+	[string]$PublishAot = "true",
+	[ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test'
 )
 
 $ErrorActionPreference = "Stop"
@@ -84,9 +85,9 @@ function Copy-NodeRuntime {
 }
 
 Assert-DesktopBuildInputs -Projects @($desktopProject,$updaterProject,$launcherProject) -Node (Join-Path $nodeSourceDirectory 'node') -Root $rootDirectory
-$artifactOptions = @{}
+$artifactOptions = @{ ArtifactEnvironment = $ArtifactEnvironment }
 if ($PreparedArtifactDirectory) {
-	Assert-OpenClawArchives $PreparedArtifactDirectory
+	Assert-OpenClawArchives $PreparedArtifactDirectory $ArtifactEnvironment
 	$artifactOptions.PreparedArtifactDirectory = $PreparedArtifactDirectory
 }
 if ($RefreshOpenClaw -ne "") { $artifactOptions.RefreshOpenClaw = $RefreshOpenClaw -eq "true" }
