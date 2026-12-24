@@ -12,7 +12,7 @@ function Save-MacDmgNotaryCheckpoint {
 }
 
 function New-MacDmgNotaryCheckpoint {
-	param([string]$DmgPath, [string]$RootDirectory, [string]$Profile, [string]$Identity, [string]$Bundle, [string]$StagingHash)
+	param([string]$DmgPath, [string]$RootDirectory, [string]$Profile, [string]$Identity, [string]$Bundle, [string]$StagingHash, [ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test')
 
 	$directory = Join-Path $RootDirectory ('.mac-notary-' + [guid]::NewGuid().ToString('N'))
 	New-Item -ItemType Directory -Path $directory | Out-Null
@@ -25,6 +25,7 @@ function New-MacDmgNotaryCheckpoint {
 		Identity = $Identity
 		Bundle = $Bundle
 		StagingHash = $StagingHash
+		ArtifactEnvironment = $ArtifactEnvironment
 		SubmissionName = ''
 		SubmissionId = ''
 		Accepted = $false

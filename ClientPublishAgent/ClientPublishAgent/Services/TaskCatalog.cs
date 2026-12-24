@@ -7,10 +7,10 @@ using System.Text.RegularExpressions;
 namespace ClientPublishAgent.Services;
 
 public enum NativeHost { Windows, Linux, MacOS }
-public sealed record DesktopPackagingOptions(string Architecture, bool PublishAot, string SigningIdentity, string NotaryKeychainProfile);
-public sealed record PluginRequest(string Task, string ScriptsRoot, string RuntimeIdentifier, string CurrentVersion, string NextVersion, string OssHost, string SourceDirectory = "", string PackageType = "upgrade-installer", bool PublishAot = true, string? SigningIdentity = null, string? NotaryKeychainProfile = null, bool? RefreshOpenClaw = null, bool? RefreshNodeModules = null);
+public sealed record DesktopPackagingOptions(string Architecture, bool PublishAot, string SigningIdentity, string NotaryKeychainProfile, bool UseProductionArtifacts = false, bool Beta = false);
+public sealed record PluginRequest(string Task, string ScriptsRoot, string RuntimeIdentifier, string CurrentVersion, string NextVersion, string OssHost, string SourceDirectory = "", string PackageType = "upgrade-installer", bool PublishAot = true, string? SigningIdentity = null, string? NotaryKeychainProfile = null, bool? RefreshOpenClaw = null, bool? RefreshNodeModules = null, bool UseProductionArtifacts = false, bool Beta = false);
 public sealed record PluginCommand(string Executable, IReadOnlyList<string> Arguments, string Directory, string OutputRoot,
-    string? ScriptPath = null, string? SourceDirectory = null);
+    string? ScriptPath = null, string? SourceDirectory = null, bool UseProductionArtifacts = false, bool Beta = false);
 public interface ITaskPlugin
 {
     string Id { get; }
@@ -21,19 +21,41 @@ public interface ITaskPlugin
 
 public static class TaskCatalog
 {
+    public static string UpgradeUploadPath(bool beta, string runtime) =>
+        $"Release_local/WarrenqF1/Updates/{(beta ? "Beta/" : "")}{runtime}/yyyyMM.dd.NNN/";
+
     public static NativeHost Host => OperatingSystem.IsWindows() ? NativeHost.Windows :
         OperatingSystem.IsMacOS() ? NativeHost.MacOS : NativeHost.Linux;
 
-    public static string GetDesktopArtifactDirectory(string outputRoot)
+    public static string GetDesktopArtifactDirectory(string outputRoot, bool useProductionArtifacts = false)
     {
         // Windows 旧配置也允许直接指定公共根目录，此时不能再向上越过项目目录。
         var root = new DirectoryInfo(outputRoot);
         if (Regex.IsMatch(root.Name, @"^(win|osx|linux)-(x64|arm64)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
             root = root.Parent ?? root;
-        return Path.Combine(root.FullName, "OpenClaw");
+        var cache = Path.Combine(root.FullName, "OpenClaw");
+        return useProductionArtifacts ? Path.Combine(cache, "Production") : cache;
     }
 
-    public static string GetDesktopOutputRoot(string taskId, string scriptsRoot, string runtimeIdentifier)
+    public static string GetBetaRoot(string outputRoot, string runtime)
+    {
+        // 与 Get-BetaPublishRoot 保持一致。命令行也可能收到已经解析过的 Beta 路径。
+        var project = new DirectoryInfo(outputRoot);
+        if (project.Name.Equals(runtime, StringComparison.OrdinalIgnoreCase))
+            project = project.Parent ?? throw new InvalidDataException("无法确定测试版的输出目录。");
+        var path = Path.TrimEndingDirectorySeparator(project.FullName);
+        if (project.Parent is null) path = Path.Combine(path, "WarrenqF1");
+        if (!path.EndsWith("-Beta", StringComparison.OrdinalIgnoreCase)) path += "-Beta";
+        return Path.Combine(path, runtime);
+    }
+
+    public static string GetDesktopOutputRoot(string taskId, string scriptsRoot, string runtimeIdentifier, bool beta = false)
+    {
+        var root = GetConfiguredOutputRoot(taskId, scriptsRoot, runtimeIdentifier);
+        return beta ? GetBetaRoot(root, runtimeIdentifier) : root;
+    }
+
+    private static string GetConfiguredOutputRoot(string taskId, string scriptsRoot, string runtimeIdentifier)
     {
         var propertyName = taskId switch
         {
@@ -143,6 +165,7 @@ public static class TaskCatalog
             args.AddRange(["-RuntimeIdentifier", request.RuntimeIdentifier, "-PackageType", packageType]);
             if (id is "windows-package" or "linux-package" or "macos-package")
                 args.AddRange(["-PublishAot", request.PublishAot.ToString().ToLowerInvariant()]);
+            if (request.UseProductionArtifacts) args.AddRange(["-ArtifactEnvironment", "Production"]);
             if (request.RefreshOpenClaw.HasValue != request.RefreshNodeModules.HasValue)
                 throw new ArgumentException("Both artifact download choices must be specified together.");
             if (request.RefreshOpenClaw.HasValue)
@@ -153,11 +176,12 @@ public static class TaskCatalog
             if (id == "macos-package")
                 args.AddRange(["-SigningIdentity", request.SigningIdentity!.Trim(),
                     "-NotaryKeychainProfile", request.NotaryKeychainProfile!.Trim()]);
-            var ossHost = GetDesktopOssHost(request.ScriptsRoot, request.RuntimeIdentifier, request.OssHost);
-            args.AddRange(["-OssHost", ossHost]);
-            var root = GetDesktopOutputRoot(id, request.ScriptsRoot, request.RuntimeIdentifier);
+            if (!request.Beta)
+                args.AddRange(["-OssHost", GetDesktopOssHost(request.ScriptsRoot, request.RuntimeIdentifier, request.OssHost)]);
+            var root = GetDesktopOutputRoot(id, request.ScriptsRoot, request.RuntimeIdentifier, request.Beta);
             args.AddRange(["-RootDirectory", root]);
-            return new PluginCommand(shell, args, directory, root, path, sourceDirectory);
+            if (request.Beta) args.Add("-Beta");
+            return new PluginCommand(shell, args, directory, root, path, sourceDirectory, request.UseProductionArtifacts, request.Beta);
         }
     }
     private sealed class MarketServerPlugin : ITaskPlugin

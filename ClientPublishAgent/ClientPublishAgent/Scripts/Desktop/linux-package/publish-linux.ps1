@@ -9,7 +9,9 @@
 	[string]$PreparedArtifactDirectory,
 	[ValidateSet("", "true", "false")][string]$RefreshNodeModules = "",
 	[ValidateSet("true", "false")]
-	[string]$PublishAot = "true"
+	[string]$PublishAot = "true",
+	[ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test',
+	[switch]$Beta
 )
 
 $ErrorActionPreference = "Stop"
@@ -27,6 +29,7 @@ if (-not $PreparedArtifactDirectory) { Sync-DesktopSource -SourceDirectory $srcD
 $env:DOTNET_ROOT = Join-Path $HOME "dotnet"
 $env:PATH = "$env:DOTNET_ROOT$([System.IO.Path]::PathSeparator)$env:PATH"
 $artifactsDirectory = Join-Path $rootDirectory "artifacts"
+if ($Beta) { Assert-BetaPublishRoot $rootDirectory $RuntimeIdentifier }
 $publishDirectory = Join-Path $rootDirectory "StagingRelease"
 $updaterDirectory = Join-Path $publishDirectory "update"
 $engineDirectory = Join-Path $publishDirectory "WarrenqAIEngine"
@@ -63,6 +66,7 @@ function Publish-Project {
 		--artifacts-path $artifactsDirectory `
 		--output $OutputDirectory `
 		-p:PublishAot=$publishAotEnabled `
+		-p:WarrenqBeta=$($Beta.IsPresent) `
 		-p:PublishTrimmed=$publishAotEnabled `
 		-p:GLibcVersion=2.28 `
 		-p:StripSymbols=true `
@@ -84,9 +88,9 @@ function Copy-NodeRuntime {
 }
 
 Assert-DesktopBuildInputs -Projects @($desktopProject,$updaterProject,$launcherProject) -Node (Join-Path $nodeSourceDirectory 'node') -Root $rootDirectory
-$artifactOptions = @{}
+$artifactOptions = @{ ArtifactEnvironment = $ArtifactEnvironment }
 if ($PreparedArtifactDirectory) {
-	Assert-OpenClawArchives $PreparedArtifactDirectory
+	Assert-OpenClawArchives $PreparedArtifactDirectory $ArtifactEnvironment
 	$artifactOptions.PreparedArtifactDirectory = $PreparedArtifactDirectory
 }
 if ($RefreshOpenClaw -ne "") { $artifactOptions.RefreshOpenClaw = $RefreshOpenClaw -eq "true" }

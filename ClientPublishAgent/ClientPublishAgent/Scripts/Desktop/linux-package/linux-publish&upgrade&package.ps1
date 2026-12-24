@@ -17,7 +17,9 @@
 	[string]$PreparedArtifactDirectory,
 	[ValidateSet("", "true", "false")][string]$RefreshNodeModules = "",
 	[ValidateSet("true", "false")]
-	[string]$PublishAot = "true"
+	[string]$PublishAot = "true",
+	[ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test',
+	[switch]$Beta
 )
 
 $ErrorActionPreference = "Stop"
@@ -30,6 +32,7 @@ $NextVersion = Read-LinuxSemanticVersion -Prompt "请输入下一版本号" -Val
 $publishScript = Join-Path $PSScriptRoot "publish-linux.ps1"
 $upgradeScript = Join-Path $PSScriptRoot "linux-upgrade&package.ps1"
 $publishParameters = @{ DownloadOpenClaw = $DownloadOpenClaw; DownloadNodeModules = $DownloadNodeModules; PublishAot = $publishAotEnabled }
+$publishParameters.ArtifactEnvironment = $ArtifactEnvironment
 if ($RefreshOpenClaw -ne "") { $publishParameters.RefreshOpenClaw = $RefreshOpenClaw }
 if ($RefreshNodeModules -ne "") { $publishParameters.RefreshNodeModules = $RefreshNodeModules }
 if ($PreparedArtifactDirectory) { $publishParameters.PreparedArtifactDirectory = $PreparedArtifactDirectory }
@@ -37,6 +40,11 @@ $upgradeParameters = @{ CurrentVersion = $CurrentVersion; NextVersion = $NextVer
 $scriptsDirectory = Split-Path -Parent $PSScriptRoot
 $repoRoot = if ([string]::IsNullOrWhiteSpace($SourceDirectory)) { Split-Path -Parent $scriptsDirectory } else { Split-Path -Parent ([System.IO.Path]::GetFullPath($SourceDirectory)) }
 $resolvedRootDirectory = Resolve-DesktopPublishRootDirectory -RuntimeIdentifier $RuntimeIdentifier -RepositoryRoot $repoRoot -RootDirectory $RootDirectory
+if ($Beta) {
+	$resolvedRootDirectory = Get-BetaPublishRoot $resolvedRootDirectory $RuntimeIdentifier
+	$publishParameters.Beta = $true
+	$upgradeParameters.Beta = $true
+}
 $publishParameters.RootDirectory = $resolvedRootDirectory
 $upgradeParameters.RootDirectory = $resolvedRootDirectory
 if (-not [string]::IsNullOrWhiteSpace($SourceDirectory)) { $publishParameters.SourceDirectory = $SourceDirectory }
@@ -55,6 +63,7 @@ if ($PackageType -eq "upgrade-installer") {
 	& $upgradeScript @upgradeParameters
 } elseif ($PackageType -eq "upgrade") {
 	$upgradeOnlyParameters = @{ RuntimeIdentifier = $RuntimeIdentifier; CurrentVersion = $CurrentVersion; NextVersion = $NextVersion; RootDirectory = $resolvedRootDirectory }
+	if ($Beta) { $upgradeOnlyParameters.Beta = $true }
 	if (-not [string]::IsNullOrWhiteSpace($SourceDirectory)) { $upgradeOnlyParameters.SourceDirectory = $SourceDirectory }
 	if (-not [string]::IsNullOrWhiteSpace($OssHost)) { $upgradeOnlyParameters.OssHost = $OssHost }
 	& (Join-Path $PSScriptRoot "upgrade-linux.ps1") @upgradeOnlyParameters
@@ -62,6 +71,7 @@ if ($PackageType -eq "upgrade-installer") {
 	$stagingDirectory = Join-Path $resolvedRootDirectory "StagingRelease"
 	$packageParameters = @{ RuntimeIdentifier = $RuntimeIdentifier; RootDirectory = $resolvedRootDirectory; PublishDirectory = $stagingDirectory; ClientVersion = $NextVersion; SourceDirectory = $SourceDirectory; BundleIdentifier = $BundleIdentifier }
 	if (-not [string]::IsNullOrWhiteSpace($OutputDirectory)) { $packageParameters.OutputDirectory = $OutputDirectory }
+	if ($Beta) { $packageParameters.Beta = $true }
 	& (Join-Path $PSScriptRoot "package-linux.ps1") @packageParameters
 }
 if ($PackageType -eq "installer") {

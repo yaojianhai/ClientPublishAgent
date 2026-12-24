@@ -13,9 +13,9 @@ public static class PackagingVersionReader
 		@"^(?:(?<patch>patch)|app)_v(?<from>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))_to_v(?<to>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))\.(?(patch)zip|dmg)$",
 		RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
-	public static (string CurrentVersion, string NextVersion) GetVersionsOrDefault(string outputRoot, out bool hasHistory)
+	public static (string CurrentVersion, string NextVersion) GetVersionsOrDefault(string outputRoot, out bool hasHistory, bool beta = false)
 	{
-		var versions = GetLatestPatchVersions(outputRoot);
+		var versions = GetLatestPatchVersions(outputRoot) ?? (beta ? GetBetaVersions(outputRoot) : null);
 		hasHistory = versions.HasValue;
 		return versions ?? ("1.0.0", "1.0.1");
 	}
@@ -28,6 +28,16 @@ public static class PackagingVersionReader
 		if (!document.RootElement.TryGetProperty("clientVersion", out var value) || value.ValueKind != JsonValueKind.String)
 			throw new InvalidDataException("升级基线中缺少版本号：" + manifest);
 		return value.GetString();
+	}
+
+	public static (string CurrentVersion, string NextVersion)? GetBetaVersions(string root)
+	{
+		if (!Directory.Exists(root)) return null;
+		var latest = Directory.EnumerateDirectories(root, "back_*")
+			.Select(path => Path.GetFileName(path)[5..])
+			.Where(value => Regex.IsMatch(value, @"^\d+\.\d+\.\d+$") && Version.TryParse(value, out _))
+			.Select(Version.Parse).Max();
+		return latest is null ? null : (latest.ToString(), IncrementVersion(latest.ToString()));
 	}
 
 	public static (string CurrentVersion, string NextVersion)? GetLatestPatchVersions(string outputRoot)

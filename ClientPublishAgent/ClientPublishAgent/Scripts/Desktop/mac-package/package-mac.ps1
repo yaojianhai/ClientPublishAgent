@@ -17,7 +17,9 @@ param(
 
 	[string]$ResumeDmgNotarization,
 
-	[switch]$RetryDmgSubmission
+	[switch]$RetryDmgSubmission,
+	[ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test',
+	[switch]$Beta
 )
 
 $ErrorActionPreference = "Stop"
@@ -368,7 +370,7 @@ if ([string]::IsNullOrWhiteSpace($RuntimeIdentifier)) {
 $scriptsDirectory = Split-Path -Parent $PSScriptRoot
 $repoRoot = if ([string]::IsNullOrWhiteSpace($SourceDirectory)) { Split-Path -Parent $scriptsDirectory } else { Split-Path -Parent ([System.IO.Path]::GetFullPath($SourceDirectory)) }
 $RootDirectory = if ([string]::IsNullOrWhiteSpace($RootDirectory)) { Resolve-DesktopPublishRootDirectory -RuntimeIdentifier $RuntimeIdentifier -RepositoryRoot $repoRoot } else { $RootDirectory }
-$iconFile = Join-Path $PSScriptRoot "warrenq.icns"
+
 $finderLayout = Join-Path $PSScriptRoot "finder-layout.dsstore"
 $finderBackground = Join-Path $PSScriptRoot "finder-background.png"
 $finderLayoutSource = Join-Path $PSScriptRoot "set-finder-background.c"
@@ -387,6 +389,8 @@ if (-not (Test-Path -LiteralPath $PublishDirectory -PathType Container)) {
 	}
 	throw "未找到 macOS 发布目录：$PublishDirectory"
 }
+if ($Beta) { $iconFile = Join-Path $PublishDirectory "warrenq.icns" }
+else { $iconFile = Join-Path $PSScriptRoot "warrenq.icns" }
 if (-not (Test-Path -LiteralPath $iconFile -PathType Leaf)) {
 	throw "未找到 macOS 应用图标：$iconFile"
 }
@@ -399,6 +403,13 @@ foreach ($asset in @($finderLayout, $finderBackground, $finderLayoutSource)) {
 
 $mainExecutableName = "WarrenqF1.Desktop"
 $applicationName = "Warrenq F1"
+$dmgPrefix = "WarrenqF1"
+if ($Beta) {
+	Assert-BetaSettings $PublishDirectory
+	$BundleIdentifier = "com.gildata.warrenqf1.beta"
+	$applicationName = "Warrenq F1 beta"
+	$dmgPrefix = "WarrenqF1-beta"
+}
 $mainExecutable = Join-Path $PublishDirectory $mainExecutableName
 if (-not (Test-Path -LiteralPath $mainExecutable -PathType Leaf)) {
 	throw "发布目录中未找到主程序：$mainExecutable"
@@ -430,8 +441,8 @@ $appBundle = Join-Path $stagingDirectory "$applicationName.app"
 $macOsDirectory = Join-Path $appBundle "Contents/MacOS"
 $resourcesDirectory = Join-Path $appBundle "Contents/Resources"
 $dmgContentsDirectory = Join-Path $stagingDirectory "dmg-contents"
-$dmgFile = Join-Path $OutputDirectory ("WarrenqF1-$Version-$RuntimeIdentifier.dmg")
-$pendingDmgFile = Join-Path $stagingDirectory ("WarrenqF1-$Version-$RuntimeIdentifier.dmg")
+$dmgFile = Join-Path $OutputDirectory ("$dmgPrefix-$Version-$RuntimeIdentifier.dmg")
+$pendingDmgFile = Join-Path $stagingDirectory ("$dmgPrefix-$Version-$RuntimeIdentifier.dmg")
 $writableDmgFile = Join-Path $stagingDirectory "WarrenqF1.rw.dmg"
 $mountPoint = Join-Path $stagingDirectory "mount"
 $dmgAttached = $false
@@ -576,7 +587,7 @@ try {
 	Invoke-NativeCommand -Name "codesign" -Arguments @("--verify", "--strict", $pendingDmgFile)
 	Write-Host '[阶段] 等待 DMG 公证'
 	. (Join-Path (Split-Path -Parent $PSScriptRoot) 'publish-openclaw.ps1')
-	$checkpointPath = New-MacDmgNotaryCheckpoint -DmgPath $pendingDmgFile -RootDirectory $RootDirectory -Profile $NotaryKeychainProfile -Identity $SigningIdentity -Bundle $BundleIdentifier -StagingHash (Get-OpenClawTreeHash $PublishDirectory)
+	$checkpointPath = New-MacDmgNotaryCheckpoint -DmgPath $pendingDmgFile -RootDirectory $RootDirectory -Profile $NotaryKeychainProfile -Identity $SigningIdentity -Bundle $BundleIdentifier -StagingHash (Get-OpenClawTreeHash $PublishDirectory) -ArtifactEnvironment $ArtifactEnvironment
 	Complete-MacDmgNotarization -CheckpointPath $checkpointPath -OutputDirectory $OutputDirectory
 }
 finally {

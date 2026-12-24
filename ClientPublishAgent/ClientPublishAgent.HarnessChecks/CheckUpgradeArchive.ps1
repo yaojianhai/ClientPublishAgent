@@ -16,9 +16,12 @@ try {
 	$script = Join-Path $root 'publish-upgrade-archive.ps1'
 	$source = [IO.File]::ReadAllText((Join-Path $desktop 'publish-upgrade-archive.ps1'))
 	$source = $source.Replace('https://repo.gildata.com:443', $local)
-	if (!$source.Contains("$local/artifactory/Release_local/WarrenqF1/Updates/") -or $source.Contains('repo.gildata.com')) { throw 'Invalid test endpoint' }
+	if (!$source.Contains("$local/artifactory") -or $source.Contains('repo.gildata.com')) { throw 'Invalid test endpoint' }
+	$source = $source.Replace('function Get-UpgradeBuildDay {', 'function Get-UpgradeBuildDay { return [IO.File]::ReadAllText((Join-Path $PSScriptRoot "day"))')
+	$clock = Join-Path $root 'day'
 	[IO.File]::WriteAllText($script, $source, [Text.UTF8Encoding]::new($true))
 	Copy-Item (Join-Path $desktop 'publish-openclaw.ps1') $root
+	Copy-Item (Join-Path $desktop 'publish-root-config.ps1') $root
 	Add-Content -LiteralPath (Join-Path $root 'publish-openclaw.ps1') -Value @'
 
 function codesign {
@@ -30,19 +33,52 @@ function xcrun {
 	$global:LASTEXITCODE = [int][IO.File]::Exists((Join-Path $PSScriptRoot 'bad-ticket'))
 }
 '@
-	function Test-Exchange($Params, $Responses) {
+	function Test-Exchange($Params, $Responses, $Build = '202612.25.000', $ExpectedError = '') {
 		$shell = [PowerShell]::Create()
+		$destination = "Release_local/WarrenqF1/Updates/$folder$rid"
+		$storage = "/artifactory/api/storage/$destination"
+		$payload = "/artifactory/$destination/$Build/$rid-1.0.3.zip"
 		try {
 			[void]$shell.AddCommand($script).AddParameters($Params)
 			$job = $shell.BeginInvoke()
-			foreach ($code in $Responses) {
+			foreach ($event in $Responses) {
 				$request = $listener.GetContextAsync()
 				for ($i=0; $i -lt 300 -and !$job.IsCompleted -and !$request.IsCompleted; $i++) { Start-Sleep -Milliseconds 50 }
 				if (!$request.IsCompleted) { throw "Request missing: $($shell.Streams.Error) $($shell.InvocationStateInfo.Reason)" }
 				$ctx = $request.Result
 				$req = $ctx.Request
 				try {
-					if ($req.RawUrl -cne "/artifactory/Release_local/WarrenqF1/Updates/$rid-1.0.3.zip" -or $req.Headers['X-JFrog-Art-Api'] -ne 'fixture-only') { throw 'Wrong auth or target' }
+					if ($req.Headers['X-JFrog-Art-Api'] -ne 'fixture-only') { throw 'Wrong auth' }
+					if ($event -in 'missing','list','empty','uploaded','limit','denied','yesterday') {
+						$expected = if ($event -in 'empty','uploaded') { "$storage/$Build" } else { $storage }
+						if ($req.HttpMethod -ne 'GET' -or $req.RawUrl -cne $expected) { throw "错误的查询地址 $($req.RawUrl)" }
+						if ($event -eq 'missing') { $ctx.Response.StatusCode = 404; continue }
+						if ($event -eq 'denied') { $ctx.Response.StatusCode = 403; continue }
+						$children = @(switch ($event) {
+							'uploaded' { @{uri="/$rid-1.0.3.zip"; folder=$false} }
+							'limit' { @{uri='/202612.25.999'; folder=$true} }
+							'yesterday' { @{uri='/202612.24.999'; folder=$true} }
+							'list' {
+								foreach ($n in '202612.25.009','202612.25.000','202612.24.978','202612.25.999.tmp','202612.25.10') {
+									@{uri="/$n";folder=$true}
+								}
+								@{uri='/202612.25.888'; folder=$false}
+							}
+						})
+						$body = [Text.Encoding]::UTF8.GetBytes((@{children=$children} | ConvertTo-Json -Depth 4))
+						$ctx.Response.ContentType = 'application/json'
+						$ctx.Response.OutputStream.Write($body,0,$body.Length)
+						continue
+					}
+					if ($event -in 'reserve','conflict') {
+						$slot = if ($event -eq 'conflict') { '202612.25.000' } else { $Build }
+						if ($req.HttpMethod -ne 'PUT' -or $req.RawUrl -cne "/artifactory/$destination/$slot/" -or
+							$req.Headers['If-None-Match'] -ne '*' -or $req.HasEntityBody) { throw "错误的目录创建请求 $($req.RawUrl)" }
+						$ctx.Response.StatusCode = if ($event -eq 'conflict') { 412 } else { 201 }
+						continue
+					}
+					$code = [int]$event
+					if ($req.RawUrl -cne $payload) { throw "错误的 ZIP 地址 $($req.RawUrl)" }
 					if ($code -in 404,200) {
 						if ($req.HttpMethod -ne 'HEAD') { throw 'Expected HEAD' }
 						if ($code -eq 200) { $ctx.Response.Headers['X-Checksum-Sha256'] = (Get-FileHash $zip).Hash }
@@ -62,13 +98,17 @@ function xcrun {
 				} finally { $ctx.Response.Close() }
 			}
 			if (!$job.AsyncWaitHandle.WaitOne(8000)) { throw 'Unexpected additional requests' }
-			try { $shell.EndInvoke($job) | Out-Null } catch { if ($code -ne 403 -or $_ -notmatch 'HTTP 403') { throw } }
-			if ($code -ne 403 -and $shell.HadErrors) { throw "$($shell.Streams.Error)" }
+			try { $shell.EndInvoke($job) | Out-Null } catch { if ($ExpectedError -and $_ -match $ExpectedError) { return }; throw }
+			if ($ExpectedError) { throw "没有报告预期错误 $ExpectedError" }
+			if ($shell.HadErrors) { throw "$($shell.Streams.Error)" }
 		} finally { $shell.Dispose() }
 	}
 
+	foreach ($channel in 'stable','beta') {
+	$folder = if ($channel -eq 'beta') { 'Beta/' } else { '' }
+	$project = if ($channel -eq 'beta') { 'WarrenqF1-Beta' } else { 'WarrenqF1' }
 	foreach ($rid in 'win-x64','win-arm64','linux-arm64','linux-x64','osx-arm64','osx-x64') {
-		$target = Join-Path $root $rid
+		$target = Join-Path $root "$project/$rid"
 		$patches = Join-Path $target 'OutputPatchPackage'
 		[void][IO.Directory]::CreateDirectory($patches)
 		$zip = Join-Path $patches "$rid-1.0.3.zip"
@@ -84,6 +124,10 @@ function xcrun {
 			[void][IO.Directory]::CreateDirectory((Join-Path $old 'update'))
 			Set-Content (Join-Path $old 'generalupdate.manifest.json') '{"clientVersion":"1.0.3","mainAppName":"main","updateAppName":"updater"}'
 			Set-Content (Join-Path $old 'update-settings.json') '{}'
+			if ($channel -eq 'beta') {
+				Set-Content (Join-Path $old 'generalupdate.manifest.json') '{"channel":"beta","clientVersion":"1.0.3","mainAppName":"main","updateAppName":"updater"}'
+				Set-Content (Join-Path $old 'update-settings.json') '{"Channel":"beta"}'
+			}
 			Set-Content (Join-Path $old 'main') 'new main'
 			Set-Content (Join-Path $old 'update/updater') 'new updater'
 		}
@@ -102,16 +146,23 @@ function xcrun {
 		Set-Content (Join-Path $patches 'patch_v1.0.1_to_v1.0.2.zip') 'old'
 		Set-Content (Join-Path $patches 'secret.txt') 'excluded'
 		$params = @{RootDirectory=$target; RuntimeIdentifier=$rid; CurrentVersion='1.0.2'; NextVersion='1.0.3'}
+		if ($channel -eq 'beta') { $params.Beta = $true }
 		$retry = @{RootDirectory=$target; RuntimeIdentifier=$rid; Retry=$true}
+		[IO.File]::WriteAllText($clock, '202612.25')
 		if ($rid -eq 'win-x64') {
-			Test-Exchange $params @(404,403)
-			if (!(Test-Path $pending)) { throw 'Missing retry state' }
+			Test-Exchange $params @('list','reserve',404,403) '202612.25.010' 'HTTP 403'
+			if ((Get-Content $pending -Raw | ConvertFrom-Json).UploadBuild -cne '202612.25.010') { throw '未保存补传编号' }
 			$time = (Get-Item $zip).LastWriteTimeUtc
-			Test-Exchange $retry @(404,503,404,201)
+			[IO.File]::WriteAllText($clock, '202612.26')
+			Test-Exchange $retry @('empty',404,503,'uploaded',200) '202612.25.010'
 			if ((Get-Item $zip).LastWriteTimeUtc -ne $time) { throw 'Rebuilt archive during retry' }
 		} elseif ($rid -eq 'linux-x64') {
-			Test-Exchange $params @(200)
-		} else { Test-Exchange $params @(404,201) }
+			Test-Exchange $params @('missing','conflict','missing','reserve',404,201) '202612.25.001'
+		} elseif ($rid -eq 'linux-arm64') {
+			Test-Exchange $params @('denied') -ExpectedError 'HTTP 403'
+			Test-Exchange $retry @('limit') -ExpectedError '编号已用完'
+			Test-Exchange $retry @('yesterday','reserve',404,201)
+		} else { Test-Exchange $params @('missing','reserve',404,201) }
 		if (Test-Path $pending) { throw 'Retry marker not cleared' }
 		$archive = [IO.Compression.ZipFile]::OpenRead($zip)
 		try {
@@ -119,6 +170,7 @@ function xcrun {
 			$reader = [IO.StreamReader]::new($archive.GetEntry($feed).Open())
 			try { $delivery = @($reader.ReadToEnd() | ConvertFrom-Json) } finally { $reader.Dispose() }
 			if ($delivery.Count -ne 1 -or $delivery[0].Version -ne '1.0.3' -or (!$mac -and $delivery[0].PacketName -ne 'full_v1.0.3')) { throw '错误的交付清单' }
+			if (($delivery[0].Channel -ceq 'beta') -ne ($channel -eq 'beta')) { throw '交付清单的渠道错误。' }
 			foreach ($entry in $archive.Entries) {
 				if ($entry.FullName -eq $feed) { continue }
 				$stream = $entry.Open()
@@ -127,7 +179,8 @@ function xcrun {
 				} finally { $stream.Dispose() }
 			}
 		} finally { $archive.Dispose() }
-		Write-Host "PASS $rid"
+		Write-Host "PASS $channel $rid"
+	}
 	}
 	Set-Content (Join-Path $root 'bad-signature') 'invalid'
 	try { & $script @params; throw 'Invalid signature allowed' } catch { if ($_ -notmatch 'Developer ID') { throw } }

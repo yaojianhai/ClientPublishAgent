@@ -789,7 +789,9 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
         return new Arguments(task, current, next, host);
     }
 
-    private const string UploadNotice = "生成升级包后将自动压缩并上传至 https://repo.gildata.com:443/artifactory/Release_local/WarrenqF1/Updates/。组合任务在上传成功后再输出安装包。";
+    private static string UploadNotice => DesktopUploadNotice(false, "<系统架构>");
+    private static string DesktopUploadNotice(bool beta, string runtime) =>
+        $"生成升级包后将自动压缩并上传至 https://repo.gildata.com:443/artifactory/{TaskCatalog.UpgradeUploadPath(beta, runtime)}，按北京时间每天从 000 递增。组合任务在上传成功后再输出安装包。";
 
     private async Task<Snapshot> SnapshotAsync(Arguments args, CancellationToken ct)
     {
@@ -962,8 +964,8 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
             throw new PlatformNotSupportedException($"当前主机的发布脚本不支持 {runtime}。请明确选择受支持的架构。");
         var scriptsRoot = _desktopScriptsRootProvider();
         if (!Path.IsPathFullyQualified(scriptsRoot)) throw new ArgumentException("桌面发布脚本目录必须为绝对路径。");
-        var root = TaskCatalog.GetDesktopOutputRoot(task, scriptsRoot, runtime);
-        var versions = PackagingVersionReader.GetVersionsOrDefault(root, out _);
+        var root = TaskCatalog.GetDesktopOutputRoot(task, scriptsRoot, runtime, options.Beta);
+        var versions = PackagingVersionReader.GetVersionsOrDefault(root, out _, options.Beta);
         var suppliedNext = Get("nextVersion").Trim();
         var next = suppliedNext.Length == 0 ? versions.NextVersion : suppliedNext;
         var signingIdentity = (string?)null;
@@ -975,7 +977,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
         }
         var request = new PluginRequest(task, scriptsRoot, runtime, versions.CurrentVersion, next, "",
             _sourceDirectoryProvider(), "upgrade-installer", options.PublishAot, signingIdentity, notaryProfile,
-            arguments.GetProperty("downloadOpenClaw").GetBoolean(), arguments.GetProperty("downloadNodeModules").GetBoolean());
+            arguments.GetProperty("downloadOpenClaw").GetBoolean(), arguments.GetProperty("downloadNodeModules").GetBoolean(), options.UseProductionArtifacts, options.Beta);
         TaskCatalog.ValidateRequest(request);
         var target = Version.Parse(request.NextVersion);
         if (target.Minor > 99 || target.Build > 99)
@@ -1071,7 +1073,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
             if (string.IsNullOrWhiteSpace(request.SourceDirectory) || !Directory.Exists(request.SourceDirectory))
                     throw new InvalidOperationException("请先在“打包目录配置”中设置有效的 src 目录。");
             var command = TaskCatalog.Get(request.Task).Prepare(request);
-            var effectiveOssHost = request.Task == "marketserver" ? "" : TaskCatalog.GetDesktopOssHost(request.ScriptsRoot, request.RuntimeIdentifier, request.OssHost);
+            var effectiveOssHost = request.Task == "marketserver" || request.Beta ? "" : TaskCatalog.GetDesktopOssHost(request.ScriptsRoot, request.RuntimeIdentifier, request.OssHost);
             WorkspaceBoundary.CheckNoLinks(command.Directory);
             var hashes = new List<string>
             {
@@ -1080,7 +1082,8 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
                 "Task:" + request.Task + "; Runtime:" + request.RuntimeIdentifier + "; Versions:" + request.CurrentVersion + ":" + request.NextVersion,
                 "Signing:" + request.SigningIdentity + "; Notary:" + request.NotaryKeychainProfile,
                 "PublishAot:" + request.PublishAot,
-                "RefreshOpenClaw:" + request.RefreshOpenClaw + "; RefreshNodeModules:" + request.RefreshNodeModules,
+                "Beta:" + request.Beta,
+                "UseProductionArtifacts:" + request.UseProductionArtifacts + "; RefreshOpenClaw:" + request.RefreshOpenClaw + "; RefreshNodeModules:" + request.RefreshNodeModules,
                 "OssHost:" + effectiveOssHost,
                 "SourceDirectory:" + Path.GetFullPath(request.SourceDirectory)
             };
@@ -1108,11 +1111,12 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
             return new GenericSnapshot(Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", hashes)))),
                 command.Directory, "输出根目录：" + command.OutputRoot + "\n目标平台：" + request.RuntimeIdentifier + "\n当前版本：" + request.CurrentVersion + "\n下次版本：" + request.NextVersion +
                 (name == "publish_latest_desktop_packages" ? "\nNative AOT：" + (request.PublishAot ? "开启" : "关闭") : "") +
-                (name == "publish_latest_desktop_packages" ? "\n制品缓存目录：" + TaskCatalog.GetDesktopArtifactDirectory(command.OutputRoot) + "\nOpenClaw：" + (request.RefreshOpenClaw == true ? "重新下载" : "使用缓存，缺失时下载") + "\nnode_modules：" + (request.RefreshNodeModules == true ? "重新下载" : "使用缓存，缺失时下载") : "") + (effectiveOssHost.Length > 0 ? "\n升级地址：" + effectiveOssHost : "") +
+                (name == "publish_latest_desktop_packages" ? "\n共享依赖：" + (request.UseProductionArtifacts ? "生产环境 · Release_local" : "测试环境 · Test_local") + "\n制品缓存目录：" + TaskCatalog.GetDesktopArtifactDirectory(command.OutputRoot, request.UseProductionArtifacts) + "\nOpenClaw：" + (request.RefreshOpenClaw == true ? "重新下载" : "使用缓存，缺失时下载") + "\nnode_modules：" + (request.RefreshNodeModules == true ? "重新下载" : "使用缓存，缺失时下载") : "") + (effectiveOssHost.Length > 0 ? "\n升级地址：" + effectiveOssHost : "") +
                 (request.Task == "macos-package" ? "\nmacOS 签名身份：" + request.SigningIdentity + "\n公证配置：" + request.NotaryKeychainProfile : "") +
                 "\n" + TaskCatalog.Get(request.Task).Description +
                 (request.Task == "marketserver" ? "" : "\n发布前会在源码仓库执行 git pull --ff-only，修改本地检出并访问远端；拉取失败会停止发布。") +
-                (request.Task != "marketserver" && request.PackageType != "installer" ? "\n" + UploadNotice : "") +
+                (request.Beta ? "\n测试版使用测试站点的升级地址。" : "") +
+                (request.Task != "marketserver" && request.PackageType != "installer" ? "\n" + DesktopUploadNotice(request.Beta, request.RuntimeIdentifier) : "") +
                 "\n执行可信脚本/构建依赖（非沙箱），可能删除发布目录、下载文件、访问网络。请备份；源代码/依赖变化无法全部锁定。");
         }
         throw new InvalidOperationException("Unsupported approval tool: " + name);
@@ -1215,7 +1219,8 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
                                 var request = LatestDesktopRequest(partDoc.RootElement);
                                 targetName = request.RuntimeIdentifier;
                                 _output($"开始打包 {targetName}：{request.CurrentVersion} → {request.NextVersion}");
-                                _output($"制品缓存目录：{TaskCatalog.GetDesktopArtifactDirectory(TaskCatalog.GetDesktopOutputRoot(request.Task, request.ScriptsRoot, request.RuntimeIdentifier))}");
+                                var outputRoot = TaskCatalog.GetDesktopOutputRoot(request.Task, request.ScriptsRoot, request.RuntimeIdentifier, request.Beta);
+                                _output($"制品缓存目录：{TaskCatalog.GetDesktopArtifactDirectory(outputRoot, request.UseProductionArtifacts)}");
                                 code = await RunApprovedPluginAsync(name, part.Arguments, part.Snapshot, request, captured, ct, captured.Errors).ConfigureAwait(false);
                                 ct.ThrowIfCancellationRequested();
                                 progress.ThrowIfFailed();

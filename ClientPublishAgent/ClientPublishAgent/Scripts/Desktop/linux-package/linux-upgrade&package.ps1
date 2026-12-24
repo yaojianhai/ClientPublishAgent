@@ -9,7 +9,8 @@ param(
 	[string]$OutputDirectory,
 	[string]$InstallerSource,
 	[ValidatePattern('^[A-Za-z][A-Za-z0-9.-]*$')]
-	[string]$BundleIdentifier = "com.gildata.warrenqf1"
+	[string]$BundleIdentifier = "com.gildata.warrenqf1",
+	[switch]$Beta
 )
 
 $ErrorActionPreference = "Stop"
@@ -48,7 +49,7 @@ foreach ($name in "OldRelease", "OutputPatchPackage", "StagingRelease") {
 $packageStagingDirectory = Join-Path $rootDirectory (".deb-stage-" + [guid]::NewGuid().ToString("N"))
 if (-not $InstallerSource) {
 	$upload = $null
-	& $upgradeScript -CurrentVersion $CurrentVersion -NextVersion $NextVersion -RootDirectory $rootDirectory -RuntimeIdentifier $RuntimeIdentifier -OssHost $OssHost -DeferredUpload ([ref]$upload)
+	& $upgradeScript -CurrentVersion $CurrentVersion -NextVersion $NextVersion -RootDirectory $rootDirectory -RuntimeIdentifier $RuntimeIdentifier -OssHost $OssHost -DeferredUpload ([ref]$upload) -Beta:$Beta -SourceDirectory $srcDirectory
 	if ($upload) {
 		$upload.Installer = @{ SourceDirectory = $srcDirectory; OutputDirectory = $OutputDirectory; BundleIdentifier = $BundleIdentifier }
 		& (Join-Path $PSScriptRoot '../publish-upgrade-archive.ps1') @upload
@@ -57,7 +58,7 @@ if (-not $InstallerSource) {
 	$InstallerSource = Join-Path $rootDirectory 'StagingRelease'
 }
 try {
-	& $packageScript -BundleIdentifier $BundleIdentifier -RootDirectory $rootDirectory -OutputDirectory $packageStagingDirectory -PublishDirectory $InstallerSource -SourceDirectory $srcDirectory -RuntimeIdentifier $RuntimeIdentifier
+	& $packageScript -BundleIdentifier $BundleIdentifier -RootDirectory $rootDirectory -OutputDirectory $packageStagingDirectory -PublishDirectory $InstallerSource -SourceDirectory $srcDirectory -RuntimeIdentifier $RuntimeIdentifier -Beta:$Beta
 	$packages = @(Get-ChildItem -LiteralPath $packageStagingDirectory -Filter "*.deb" -File)
 	if ($packages.Count -ne 1 -or $packages[0].Length -eq 0) { throw "暂存目录中没有唯一有效的 Debian 安装包：$packageStagingDirectory" }
 	$createdDirectories = [System.Collections.Generic.List[string]]::new()

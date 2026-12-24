@@ -8,7 +8,8 @@
 	[string]$SourceDirectory = $env:CLIENT_PUBLISH_SOURCE_DIRECTORY,
 	[bool]$BackupStagingRelease = $true,
 	[string]$PatchToolPath,
-	[ref]$DeferredUpload
+	[ref]$DeferredUpload,
+	[switch]$Beta
 )
 
 $ErrorActionPreference = "Stop"
@@ -17,7 +18,7 @@ $backupScript = Join-Path (Split-Path -Parent $PSScriptRoot) "backup-staging-rel
 . $backupScript
 . (Join-Path (Split-Path -Parent $PSScriptRoot) "publish-root-config.ps1")
 $RuntimeIdentifier = Get-LinuxRuntimeIdentifier -RuntimeIdentifier $RuntimeIdentifier
-$OssHost = Resolve-DesktopOssHost -RuntimeIdentifier $RuntimeIdentifier -OssHost $OssHost
+if (!$Beta) { $OssHost = Resolve-DesktopOssHost -RuntimeIdentifier $RuntimeIdentifier -OssHost $OssHost }
 $scriptsDirectory = Split-Path -Parent $PSScriptRoot
 $repoRoot = if ([string]::IsNullOrWhiteSpace($SourceDirectory)) { Split-Path -Parent $scriptsDirectory } else { Split-Path -Parent ([System.IO.Path]::GetFullPath($SourceDirectory)) }
 $RootDirectory = Resolve-DesktopPublishRootDirectory -RuntimeIdentifier $RuntimeIdentifier -RepositoryRoot $repoRoot -RootDirectory $RootDirectory
@@ -35,6 +36,10 @@ $shouldGenerateUpgradePackage = $nextVersionValue -gt $currentVersionValue
 
 $RootDirectory = [System.IO.Path]::GetFullPath($RootDirectory)
 $stagingDirectory = Join-Path $RootDirectory "StagingRelease"
+if ($Beta) {
+	Assert-BetaPublishRoot $RootDirectory $RuntimeIdentifier
+	Assert-BetaSettings $stagingDirectory
+}
 $oldDirectory = Join-Path $RootDirectory "OldRelease"
 $patchOutputDirectory = Join-Path $RootDirectory "OutputPatchPackage"
 if ($shouldGenerateUpgradePackage) { Assert-DesktopUploadReady $RootDirectory $RuntimeIdentifier }
@@ -48,11 +53,16 @@ $manifest = [ordered]@{
 	updateAppName = "WarrenqF1.Updater"
 	updatePath = "update/"
 }
+if ($Beta) { $manifest.channel = 'beta' }
 [System.IO.File]::WriteAllText((Join-Path $stagingDirectory "generalupdate.manifest.json"), ($manifest | ConvertTo-Json -Compress), [System.Text.UTF8Encoding]::new($false))
 
 $oldReleaseHasContent = Test-Path -LiteralPath $oldDirectory -PathType Container
 if ($oldReleaseHasContent) { $oldReleaseHasContent = @(Get-ChildItem -LiteralPath $oldDirectory -Force).Count -gt 0 }
 if ($shouldGenerateUpgradePackage -and $oldReleaseHasContent) {
+	if ($Beta) {
+		Assert-BetaSettings $oldDirectory
+		$OssHost = Resolve-BetaOssHost $SourceDirectory $RuntimeIdentifier
+	}
 	$oldManifestPath = Join-Path $oldDirectory "generalupdate.manifest.json"
 	if (Test-Path -LiteralPath $oldManifestPath -PathType Leaf) {
 		$oldManifest = Get-Content -LiteralPath $oldManifestPath -Raw | ConvertFrom-Json
@@ -157,5 +167,5 @@ if (Test-Path -LiteralPath $patchBackupDirectory) { Remove-Item -LiteralPath $pa
 Write-Host "Linux 升级包处理完成：$oldDirectory"
 if ($BackupStagingRelease) { Backup-StagingRelease -StagingDirectory $stagingDirectory -Version $NextVersion }
 if ($shouldGenerateUpgradePackage -and $oldReleaseHasContent) {
-	Publish-DesktopArchive $RootDirectory $RuntimeIdentifier $CurrentVersion $NextVersion $DeferredUpload
+	Publish-DesktopArchive $RootDirectory $RuntimeIdentifier $CurrentVersion $NextVersion $DeferredUpload -Beta:$Beta
 }

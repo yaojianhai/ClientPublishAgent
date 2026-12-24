@@ -12,7 +12,9 @@
 	[string]$NotaryKeychainProfile = $env:APPLE_NOTARY_PROFILE,
 	[string]$BundleIdentifier = "com.gildata.warrenqf1",
 	[string]$InstallerOutputDirectory,
-	[string]$ResumeDmgNotarization
+	[string]$ResumeDmgNotarization,
+	[ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test',
+	[switch]$Beta
 )
 
 $ErrorActionPreference = "Stop"
@@ -53,8 +55,17 @@ if (-not $shouldGenerateUpgradePackage -and -not $InstallerOutputDirectory) { th
 $scriptsDirectory = Split-Path -Parent $PSScriptRoot
 $repoRoot = if ([string]::IsNullOrWhiteSpace($SourceDirectory)) { Split-Path -Parent $scriptsDirectory } else { Split-Path -Parent ([System.IO.Path]::GetFullPath($SourceDirectory)) }
 $RootDirectory = if ([string]::IsNullOrWhiteSpace($RootDirectory)) { Resolve-DesktopPublishRootDirectory -RuntimeIdentifier $RuntimeIdentifier -RepositoryRoot $repoRoot } else { $RootDirectory }
-$OssHost = Resolve-DesktopOssHost -RuntimeIdentifier $RuntimeIdentifier -OssHost $OssHost
 $stagingDirectory = Join-Path $RootDirectory "StagingRelease"
+$dmgPrefix = 'WarrenqF1'
+if ($Beta) {
+	Assert-BetaPublishRoot $RootDirectory $RuntimeIdentifier
+	Assert-BetaSettings $stagingDirectory
+	$BundleIdentifier = 'com.gildata.warrenqf1.beta'
+	$dmgPrefix = 'WarrenqF1-beta'
+	if ($shouldGenerateUpgradePackage) { $OssHost = Resolve-BetaOssHost $SourceDirectory $RuntimeIdentifier }
+} else {
+	$OssHost = Resolve-DesktopOssHost -RuntimeIdentifier $RuntimeIdentifier -OssHost $OssHost
+}
 $patchOutputDirectory = Join-Path $RootDirectory "OutputPatchPackage"
 if ($shouldGenerateUpgradePackage) { Assert-DesktopUploadReady $RootDirectory $RuntimeIdentifier }
 if (-not (Test-Path -LiteralPath $stagingDirectory -PathType Container)) { throw "未找到暂存发布目录：$stagingDirectory" }
@@ -66,6 +77,7 @@ $manifest = [ordered]@{
 	updateAppName = "WarrenqF1.Updater"
 	updatePath = "update/"
 }
+if ($Beta) { $manifest.channel = 'beta' }
 [System.IO.File]::WriteAllText((Join-Path $stagingDirectory "generalupdate.manifest.json"), ($manifest | ConvertTo-Json -Compress), [System.Text.UTF8Encoding]::new($false))
 
 $packageScript = Join-Path $PSScriptRoot "package-mac.ps1"
@@ -80,11 +92,11 @@ try {
 		& $packageScript -ResumeDmgNotarization $ResumeDmgNotarization -OutputDirectory $packageOutput
 	} else {
 		& $packageScript -RuntimeIdentifier $RuntimeIdentifier -RootDirectory $RootDirectory -PublishDirectory $stagingDirectory `
-			-OutputDirectory $packageOutput -SigningIdentity $SigningIdentity -NotaryKeychainProfile $NotaryKeychainProfile -BundleIdentifier $BundleIdentifier
+			-OutputDirectory $packageOutput -SigningIdentity $SigningIdentity -NotaryKeychainProfile $NotaryKeychainProfile -BundleIdentifier $BundleIdentifier -ArtifactEnvironment $ArtifactEnvironment -Beta:$Beta
 	}
 	if ($shouldGenerateUpgradePackage) {
 		Write-Host '[阶段] 生成 macOS 升级包'
-		$dmgFile = Join-Path $packageOutput "WarrenqF1-$NextVersion-$RuntimeIdentifier.dmg"
+		$dmgFile = Join-Path $packageOutput "$dmgPrefix-$NextVersion-$RuntimeIdentifier.dmg"
 		New-Item -ItemType Directory -Path $patchOutputDirectory -Force | Out-Null
 		$packageName = "app_v${CurrentVersion}_to_v${NextVersion}.dmg"
 		$finalPackage = Join-Path $patchOutputDirectory $packageName
@@ -165,5 +177,5 @@ finally {
 if ($BackupStagingRelease) { Backup-StagingRelease -StagingDirectory $stagingDirectory -Version $NextVersion }
 if ($shouldGenerateUpgradePackage) {
 	$installer = if ($hasInstallerOutput) { @{ OutputDirectory = [IO.Path]::GetFullPath($InstallerOutputDirectory) } }
-	Publish-DesktopArchive $RootDirectory $RuntimeIdentifier $CurrentVersion $NextVersion $DeferredUpload $installer
+	Publish-DesktopArchive $RootDirectory $RuntimeIdentifier $CurrentVersion $NextVersion $DeferredUpload $installer -Beta:$Beta
 }

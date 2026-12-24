@@ -124,12 +124,15 @@ public sealed class PowerShellTaskRunner
 			Path.TrimEndingDirectorySeparator(Path.GetFullPath(arm64.OutputRoot)), StringComparison.OrdinalIgnoreCase))
 			throw new ArgumentException("两个架构不能使用相同的输出目录。");
 		var scripts = Directory.GetParent(x64.Directory)!.FullName;
-		var cache = TaskCatalog.GetDesktopArtifactDirectory(x64.OutputRoot);
+		if (x64.UseProductionArtifacts != arm64.UseProductionArtifacts)
+			throw new ArgumentException("两个架构必须使用同一依赖环境。");
+		var cache = TaskCatalog.GetDesktopArtifactDirectory(x64.OutputRoot, x64.UseProductionArtifacts);
 		var env = new Dictionary<string, string?> { ["CLIENT_PUBLISH_SOURCE_DIRECTORY"] = x64.SourceDirectory };
 		var prepare = new List<string> { "-NoProfile", "-NonInteractive" };
 		if (OperatingSystem.IsWindows()) prepare.AddRange(["-ExecutionPolicy", "Bypass"]);
 		prepare.AddRange(["-File", Path.Combine(scripts, "prepare-desktop-batch.ps1"),
 			"-SourceDirectory", x64.SourceDirectory, "-ArtifactDirectory", cache,
+			"-ArtifactEnvironment", x64.UseProductionArtifacts ? "Production" : "Test",
 			"-RefreshOpenClaw", refreshOpenClaw ? "true" : "false",
 			"-RefreshNodeModules", refreshNodeModules ? "true" : "false"]);
 
@@ -174,9 +177,11 @@ public sealed class PowerShellTaskRunner
 			var invocation = new StringBuilder("& ").Append(Quote(arguments[index + 1]));
 			for (var i = index + 2; i < arguments.Length; i += 2)
 			{
-				if (i + 1 >= arguments.Length || !Regex.IsMatch(arguments[i], @"^-[A-Za-z][A-Za-z0-9]*$"))
+				if (!Regex.IsMatch(arguments[i], @"^-[A-Za-z][A-Za-z0-9]*$"))
 					throw new ArgumentException("Invalid interactive script arguments.", nameof(arguments));
-				invocation.Append(' ').Append(arguments[i]).Append(' ').Append(Quote(arguments[i + 1]));
+				invocation.Append(' ').Append(arguments[i]);
+				// 参数列表末尾允许单独的开关，例如桌面打包的 -Beta。
+				if (i + 1 < arguments.Length) invocation.Append(' ').Append(Quote(arguments[i + 1]));
 			}
 			command = readHost + "$global:LASTEXITCODE = $null; " + invocation +
 				"; if (-not $?) { if ($null -ne $global:LASTEXITCODE) { exit $global:LASTEXITCODE }; exit 1 }";

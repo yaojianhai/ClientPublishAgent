@@ -7,7 +7,9 @@
 	[string]$PublishAot = "true",
 	[ValidateSet("", "true", "false")][string]$RefreshOpenClaw = "",
 	[string]$PreparedArtifactDirectory,
-	[ValidateSet("", "true", "false")][string]$RefreshNodeModules = ""
+	[ValidateSet("", "true", "false")][string]$RefreshNodeModules = "",
+	[ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test',
+	[switch]$Beta
 )
 
 $ErrorActionPreference = "Stop"
@@ -26,6 +28,7 @@ $srcDirectory = if ([string]::IsNullOrWhiteSpace($SourceDirectory)) { Join-Path 
 $repoRoot = Split-Path -Parent $srcDirectory
 if (-not $PreparedArtifactDirectory) { Sync-DesktopSource -SourceDirectory $srcDirectory }
 $rootDirectory = if ([string]::IsNullOrWhiteSpace($RootDirectory)) { Resolve-DesktopPublishRootDirectory -RuntimeIdentifier $RuntimeIdentifier -RepositoryRoot $repoRoot } else { $RootDirectory }
+if ($Beta) { Assert-BetaPublishRoot $rootDirectory $RuntimeIdentifier }
 $publishDirectory = Join-Path $rootDirectory "StagingRelease"
 $updaterDirectory = Join-Path $publishDirectory "update"
 $engineDirectory = Join-Path $publishDirectory "WarrenqAIEngine"
@@ -54,6 +57,7 @@ function Publish-Project {
 		--artifacts-path (Join-Path $rootDirectory "artifacts") `
 		--output $OutputDirectory `
 		-p:PublishAot=$publishAotEnabled `
+		-p:WarrenqBeta=$($Beta.IsPresent) `
 		-p:DebugSymbols=false `
 		-p:DebugType=None `
 		-p:CopyOutputSymbolsToPublishDirectory=false
@@ -76,9 +80,9 @@ function Copy-NodeRuntime {
 }
 
 Assert-DesktopBuildInputs -Projects @($desktopProject,$updaterProject,$launcherProject) -Node (Join-Path $nodeSourceDirectory 'node') -Root $rootDirectory
-$artifactOptions = @{}
+$artifactOptions = @{ ArtifactEnvironment = $ArtifactEnvironment }
 if ($PreparedArtifactDirectory) {
-	Assert-OpenClawArchives $PreparedArtifactDirectory
+	Assert-OpenClawArchives $PreparedArtifactDirectory $ArtifactEnvironment
 	$artifactOptions.PreparedArtifactDirectory = $PreparedArtifactDirectory
 }
 if ($RefreshOpenClaw -ne "") { $artifactOptions.RefreshOpenClaw = $RefreshOpenClaw -eq "true" }

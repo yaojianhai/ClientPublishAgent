@@ -6,7 +6,9 @@
 	[string]$PublishAot = "true",
 	[ValidateSet("", "true", "false")][string]$RefreshOpenClaw = "",
 	[string]$PreparedArtifactDirectory,
-	[ValidateSet("", "true", "false")][string]$RefreshNodeModules = ""
+	[ValidateSet("", "true", "false")][string]$RefreshNodeModules = "",
+	[ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test',
+	[switch]$Beta
 )
 
 $ErrorActionPreference = "Stop"
@@ -36,6 +38,7 @@ if (Test-Path -LiteralPath (Join-Path $targetNodeDirectory 'node.exe') -PathType
 }
 $scriptsDirectory = Split-Path -Parent $PSScriptRoot
 . (Join-Path $scriptsDirectory "publish-root-config.ps1")
+if ($Beta) { Assert-BetaPublishRoot $rootDirectory $RuntimeIdentifier }
 if (-not $PreparedArtifactDirectory) { Sync-DesktopSource -SourceDirectory $srcDirectory }
 . (Join-Path $scriptsDirectory "publish-openclaw.ps1")
 . (Join-Path $scriptsDirectory "copy-office.ps1")
@@ -50,6 +53,7 @@ function Publish-Project {
 		--artifacts-path (Join-Path $rootDirectory "artifacts") `
 		--output $OutputDirectory `
 		-p:PublishAot=$publishAotEnabled `
+		-p:WarrenqBeta=$($Beta.IsPresent) `
 		-p:DebugSymbols=false `
 		-p:DebugType=None `
 		-p:CopyOutputSymbolsToPublishDirectory=false
@@ -69,9 +73,9 @@ function Copy-NodeRuntime {
 }
 
 Assert-DesktopBuildInputs -Projects @($desktopProject,$updaterProject,$launcherProject) -Node (Join-Path $nodeSourceDirectory 'node.exe') -Root $rootDirectory
-$artifactOptions = @{}
+$artifactOptions = @{ ArtifactEnvironment = $ArtifactEnvironment }
 if ($PreparedArtifactDirectory) {
-	Assert-OpenClawArchives $PreparedArtifactDirectory
+	Assert-OpenClawArchives $PreparedArtifactDirectory $ArtifactEnvironment
 	$artifactOptions.PreparedArtifactDirectory = $PreparedArtifactDirectory
 }
 if ($RefreshOpenClaw -ne "") { $artifactOptions.RefreshOpenClaw = $RefreshOpenClaw -eq "true" }

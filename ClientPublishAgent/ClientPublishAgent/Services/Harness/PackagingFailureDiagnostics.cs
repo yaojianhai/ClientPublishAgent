@@ -27,9 +27,9 @@ internal static class PackagingFailureDiagnostics
 				signals.Add("The artifact download received HTTP 403. The server or an intermediary refused the request; this alone does not identify whether credentials, permissions, network or policy caused it. Compare a working request without exposing credentials.");
 			else
 				signals.Add("An artifact download failed; inspect the local curl error before deciding whether authentication, permissions or network is responsible.");
-			if (Match(@"缓存不存在，将下载制品：[^\r\n]*openclaw-release\.tgz"))
+			if (Match(@"缓存不存在，将下载制品：[^\r\n]*openclaw-(?:release|master)\.tgz"))
 				signals.Add("The OpenClaw archive was absent from the target cache, triggering a download.");
-			else if (Match(@"下载参数指定重新下载制品：[^\r\n]*openclaw-release\.tgz"))
+			else if (Match(@"下载参数指定重新下载制品：[^\r\n]*openclaw-(?:release|master)\.tgz"))
 				signals.Add("The execution requested an OpenClaw refresh; check the user's request and approval before assuming it was intentional.");
 		}
 		if (Contains("未设置 Artifactory API 令牌"))

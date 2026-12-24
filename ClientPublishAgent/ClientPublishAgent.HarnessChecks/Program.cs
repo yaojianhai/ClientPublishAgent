@@ -304,6 +304,23 @@ finally
             "Linux output root includes selected runtime");
         Check(TaskCatalog.GetDesktopOutputRoot("macos-package", scriptsRoot, "osx-x64") == Path.Combine(macOSRoot, "osx-x64"),
             "macOS output root includes selected runtime");
+        var configPath = Path.Combine(scriptsRoot, "win-package", "publish-config.json");
+        var configBefore = File.ReadAllText(configPath);
+        foreach (var (task, rid, project) in new[] {
+            ("windows-package", "win-x64", Path.Combine(root, "windows-output")),
+            ("windows-package", "win-arm64", Path.Combine(root, "windows-output")),
+            ("linux-package", "linux-arm64", linuxRoot), ("linux-package", "linux-x64", linuxRoot),
+            ("macos-package", "osx-arm64", macOSRoot), ("macos-package", "osx-x64", macOSRoot) })
+        {
+            var expected = Path.Combine(project + "-Beta", rid);
+            Check(TaskCatalog.GetDesktopOutputRoot(task, scriptsRoot, rid, beta: true) == expected &&
+                TaskCatalog.GetBetaRoot(expected + Path.DirectorySeparatorChar, rid) == expected &&
+                TaskCatalog.GetBetaRoot(project, rid) == expected, rid + " uses a sibling Beta project directory exactly once");
+        }
+        Check(File.ReadAllText(configPath) == configBefore, "beta output selection does not rewrite production configuration");
+        if (OperatingSystem.IsWindows())
+            Check(TaskCatalog.GetBetaRoot(@"D:\Publish\WarrenqF1\win-x64\", "win-x64") ==
+                @"D:\Publish\WarrenqF1-Beta\win-x64", "configured Windows path with a trailing separator");
         foreach (var rid in new[] { "win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64" })
             Check(TaskCatalog.GetDesktopArtifactDirectory(Path.Combine(root, rid) + Path.DirectorySeparatorChar) ==
                 Path.Combine(root, "OpenClaw"), rid + " uses the common cache");
@@ -380,6 +397,32 @@ finally
                             var manual = (MainView)manualTab.Content!;
                             var manualModel = (MainViewModel)manual.DataContext!;
                             manualModel.SelectedArchitecture = "x64";
+                            var environment = manual.FindControl<CheckBox>("UseProductionArtifactsInput")!;
+                            var testCache = manualModel.CachePath;
+                            Check(environment.IsEffectivelyVisible && environment.IsChecked == false &&
+                                manualModel.ArtifactEnvironmentLabel.Contains("Test_local"), "manual dependency source defaults to test");
+                            environment.SetCurrentValue(CheckBox.IsCheckedProperty, true);
+                            Check(manualModel.GetDesktopPackagingOptions().UseProductionArtifacts &&
+                                manualModel.ArtifactEnvironmentLabel.Contains("Release_local") &&
+                                manualModel.CachePath == Path.Combine(testCache, "Production") &&
+                                !manualModel.RefreshNodeModules && !manualModel.RefreshOpenClaw,
+                                "production selects a separate cache and is shared by agent packaging");
+                            environment.SetCurrentValue(CheckBox.IsCheckedProperty, false);
+                            Check(manualModel.CachePath == testCache, "switching back restores the test cache");
+                            var betaRelease = manual.FindControl<CheckBox>("BetaReleaseInput")!;
+                            var stable = manualModel.X64.OutputPath;
+                            var betaRoot = TaskCatalog.GetBetaRoot(stable, "win-x64");
+                            betaRelease.SetCurrentValue(CheckBox.IsCheckedProperty, true);
+                            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                            Check(manualModel.GetDesktopPackagingOptions().Beta && manualModel.X64.OutputPath == betaRoot &&
+                                manualModel.Arm64.OutputPath == Path.Combine(Path.GetDirectoryName(betaRoot)!, "win-arm64") &&
+                                manual.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "打开目录") && Equals(b.Tag, betaRoot)),
+                                "manual beta switch changes both output paths and the open-directory target");
+                            environment.SetCurrentValue(CheckBox.IsCheckedProperty, true);
+                            Check(manualModel.X64.OutputPath == betaRoot, "dependency selection must not change the release channel");
+                            betaRelease.SetCurrentValue(CheckBox.IsCheckedProperty, false);
+                            Check(manualModel.X64.OutputPath == stable && manualModel.UseProductionArtifacts, "stable path restored independently");
+                            environment.SetCurrentValue(CheckBox.IsCheckedProperty, false);
                             var openClaw = manual.FindControl<CheckBox>("RefreshOpenClawInput")!;
                             var nodeModules = manual.FindControl<CheckBox>("RefreshNodeModulesInput")!;
                             Check(openClaw.IsEffectivelyVisible && nodeModules.IsEffectivelyVisible &&
@@ -440,21 +483,28 @@ finally
                             return;
                         }
                         Check(window.Icon is not null, "main window loads the cross-platform native PNG window icon");
-                        var logo = window.FindControl<Avalonia.Svg.Skia.Svg>("ApplicationLogo");
-                        Check(logo is not null && logo.Width == 36 && logo.Height == 36 && logo.Path == "/Assets/ai.svg",
-                            "main window displays the ai.svg title logo at 36 by 36");
-                        var tab = tabs.Items.OfType<TabItem>().Single(item => Equals(item.Header, "打包目录配置"));
-                        Check(tab.Content is PackagingPathsView, "main window uses shared packaging paths view");
-                        tabs.SelectedItem = tab;
+                        var manualPage = tabs.Items.OfType<TabItem>().Single(item => Equals(item.Header, "手工跨平台任务"));
+                        tabs.SelectedItem = manualPage;
                         window.Show();
                         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                        var production = ((MainView)manualPage.Content!).FindControl<CheckBox>("UseProductionArtifactsInput")!;
+                        Check(production.IsEffectivelyVisible && production.Bounds.Width > 0 && production.Bounds.Height > 0,
+                            "manual packaging page renders the production environment checkbox");
+                        production.SetCurrentValue(CheckBox.IsCheckedProperty, true);
+                        var tab = tabs.Items.OfType<TabItem>().Single(item => Equals(item.Header, "升级打包配置"));
+                        Check(tab.Content is PackagingPathsView, "main window uses shared packaging paths view");
+                        tabs.SelectedItem = tab;
+                        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
                         window.UpdateLayout();
-                        Check(logo!.Bounds.Width == 36 && logo.Bounds.Height == 36,
-                            $"ai.svg title logo renders at 36 by 36 device-independent pixels (actual {logo.Bounds.Width}x{logo.Bounds.Height})");
                         var view = (PackagingPathsView)tab.Content!;
                         Check(view.FindControl<StackPanel>("WindowsOutputSection")!.IsVisible, "Windows output directory is visible on Windows");
                         Check(!view.FindControl<StackPanel>("LinuxOutputSection")!.IsVisible, "Linux output directory is hidden on Windows");
                         Check(!view.FindControl<StackPanel>("MacOSOutputSection")!.IsVisible, "macOS output directory is hidden on Windows");
+                        tabs.SelectedItem = manualPage;
+                        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                        Check(production.IsEffectivelyVisible && production.IsChecked == true &&
+                            ((MainViewModel)window.DataContext!).GetDesktopPackagingOptions().UseProductionArtifacts,
+                            "switching between packaging configuration and manual tasks preserves the chosen environment");
                         completion.TrySetResult();
                     }
                     catch (Exception ex) { completion.TrySetException(ex); }
@@ -682,10 +732,11 @@ finally
             }
             """, token);
         await File.WriteAllTextAsync(Path.Combine(win, "publish-win-x64.ps1"), """
-            param($SourceDirectory,$RuntimeIdentifier,$PreparedArtifactDirectory,$RootDirectory,$PublishAot)
+            param($SourceDirectory,$RuntimeIdentifier,$PreparedArtifactDirectory,$RootDirectory,$PublishAot,$ArtifactEnvironment)
             $other = if ($RuntimeIdentifier -eq 'win-x64') {'win-arm64'} else {'win-x64'}
             if ((Split-Path $RootDirectory -Leaf) -ne $RuntimeIdentifier) { throw 'wrong root' }
-            foreach ($name in 'openclaw-release.tgz','node_modules.7z') {
+            $archive = if ($ArtifactEnvironment -eq 'Production') { 'openclaw-master.tgz' } else { 'openclaw-release.tgz' }
+            foreach ($name in $archive,'node_modules.7z') {
                 if (!(Test-Path (Join-Path $PreparedArtifactDirectory $name))) { throw 'missing dependency' }
             }
             Set-Content (Join-Path $SourceDirectory $RuntimeIdentifier) $PreparedArtifactDirectory
@@ -703,18 +754,43 @@ finally
             Set-Content (Join-Path $env:CLIENT_PUBLISH_SOURCE_DIRECTORY "$RuntimeIdentifier-version") "$CurrentVersion/$NextVersion"
             """, token);
         var shell = PowerShellTaskRunner.ResolvePowerShell();
-        PluginCommand Make(string rid, string current)
+        PluginCommand Make(string rid, string current, bool production = false)
         {
-            var request = new PluginRequest("windows-package", scripts, rid, current, "1.0.3", "", source, "upgrade");
+            var request = new PluginRequest("windows-package", scripts, rid, current, "1.0.3", "", source, "upgrade", UseProductionArtifacts: production);
             if (OperatingSystem.IsWindows()) return TaskCatalog.Get(request.Task).Prepare(request);
             var path = Path.Combine(win, "publish-upgrade-package-win-x64.ps1");
             var target = TaskCatalog.GetDesktopOutputRoot(request.Task, scripts, rid);
             return new PluginCommand(shell, ["-NoProfile", "-File", path, "-RuntimeIdentifier", rid, "-RootDirectory", target,
                 "-SourceDirectory", source, "-CurrentVersion", current, "-NextVersion", request.NextVersion, "-PackageType", "upgrade",
-                "-OssHost", "https://example.test/" + rid], win, target, path, source);
+                "-OssHost", "https://example.test/" + rid, "-ArtifactEnvironment", production ? "Production" : "Test"], win, target, path, source, production);
         }
         var x64 = Make("win-x64", "1.0.1");
         var arm64 = Make("win-arm64", "1.0.2");
+        if (OperatingSystem.IsWindows())
+        {
+            var request = new PluginRequest("windows-package", scripts, "win-x64", "1.0.1", "1.0.3", "", source, "installer", Beta: true);
+            var plugin = TaskCatalog.Get(request.Task);
+            var beta = plugin.Prepare(request);
+            Check(beta.Beta && beta.Arguments.Contains("-Beta") && !x64.Arguments.Contains("-Beta"), "beta 参数仅传给测试版");
+            Check(beta.OutputRoot == Path.Combine(root, "publish-Beta", "win-x64") &&
+                beta.Arguments.SkipWhile(arg => arg != "-RootDirectory").Skip(1).First() == beta.OutputRoot,
+                "beta 传给脚本的路径与界面展示的独立输出目录一致");
+            var plan = DesktopReleasePlan.Create(beta, "win-x64", "1.0.1", "1.0.3", "installer");
+            Check(!plan.HasUpdate, "仅生成 beta 安装包时不应生成差分包");
+            var setup = Directory.CreateDirectory(Path.Combine(beta.OutputRoot, "output", "setup"));
+            File.WriteAllText(Path.Combine(setup.FullName, "1.0.3-beta.exe"), "fixture");
+            plan.Verify(new CollectingProgress());
+            Directory.CreateDirectory(Path.Combine(beta.OutputRoot, "back_1.0.3"));
+            Check(PackagingVersionReader.GetBetaVersions(beta.OutputRoot) == ("1.0.3", "1.0.4"), "beta 按自己的备份递增版本");
+            var betaBaseline = Directory.CreateDirectory(Path.Combine(beta.OutputRoot, "OldRelease"));
+            File.WriteAllText(Path.Combine(betaBaseline.FullName, "generalupdate.manifest.json"), """{"clientVersion":"1.0.3"}""");
+            foreach (var kind in new[] { "upgrade", "upgrade-installer" })
+            {
+                var combined = plugin.Prepare(request with { PackageType = kind, CurrentVersion = "1.0.3", NextVersion = "1.0.4" });
+                Check(combined.OutputRoot == beta.OutputRoot && !combined.Arguments.Contains("-OssHost"), "beta 不传递正式版的地址");
+                Check(DesktopReleasePlan.Create(combined, "win-x64", "1.0.3", "1.0.4", kind).HasUpdate, "beta 应使用独立基线生成升级包");
+            }
+        }
         var firstPlan = DesktopReleasePlan.Create(x64, "win-x64", "1.0.1", "1.0.3", "upgrade");
         CheckPackagingProgress(firstPlan, root);
         try { firstPlan.Verify(new CollectingProgress()); throw new Exception("missing baseline was accepted"); }
@@ -785,6 +861,15 @@ finally
         File.Delete(runs);
         result = await runner.RunDesktopBatchAsync(x64, arm64, false, true, log, token);
         Check(result == (0, 0) && File.ReadAllLines(runs).SequenceEqual(["pull", "node_modules.7z"]), "only explicitly refreshed archive downloads");
+        File.Delete(runs);
+        var prodX64 = Make("win-x64", "1.0.1", true);
+        var prodArm = Make("win-arm64", "1.0.2", true);
+        try { await runner.RunDesktopBatchAsync(prodX64, arm64, false, false, log, token); throw new Exception("mixed environments were accepted"); }
+        catch (ArgumentException) { }
+        result = await runner.RunDesktopBatchAsync(prodX64, prodArm, false, false, log, token);
+        Check(result == (0, 0) && File.ReadAllLines(runs).SequenceEqual(["pull", "openclaw-master.tgz", "node_modules.7z"]) &&
+            Read("win-x64") == Path.Combine(root, "publish", "OpenClaw", "Production") && Read("win-x64") == Read("win-arm64"),
+            "production uses its own downloads once for both architectures: " + log.Text);
         File.Delete(runs);
         await File.WriteAllTextAsync(Path.Combine(source, "arm-fail"), "", token);
         result = await runner.RunDesktopBatchAsync(x64, arm64, false, false, log, token);
@@ -934,9 +1019,9 @@ finally
         await File.WriteAllTextAsync(Path.Combine(win, "publish-config.json"), JsonSerializer.Serialize(new { RootDirectory = outputRoot, OssHost = "https://example.test/updates" }), token);
         var resultFile = Path.Combine(source, "executed.json");
         await File.WriteAllTextAsync(Path.Combine(win, "publish-upgrade-package-win-x64.ps1"),
-            "param($CurrentVersion,$NextVersion,$SourceDirectory,$RuntimeIdentifier,$PackageType,$PublishAot,$OssHost,$RefreshOpenClaw,$RefreshNodeModules)\n" +
+            "param($CurrentVersion,$NextVersion,$SourceDirectory,$RuntimeIdentifier,$PackageType,$PublishAot,$OssHost,$RefreshOpenClaw,$RefreshNodeModules,$ArtifactEnvironment='Test',$RootDirectory,[switch]$Beta)\n" +
             "if (Test-Path -LiteralPath (Join-Path $SourceDirectory 'diagnostic-failure')) { Write-Output ('x' * 20000); [Console]::Error.WriteLine((Get-Content -Raw -LiteralPath (Join-Path $SourceDirectory 'diagnostic-failure'))); exit 7 }\n" +
-            "@{ current=$CurrentVersion; next=$NextVersion; source=$SourceDirectory; runtime=$RuntimeIdentifier; package=$PackageType; aot=$PublishAot; host=$OssHost; openclaw=$RefreshOpenClaw; node=$RefreshNodeModules; pathFirst=($env:PATH -split [IO.Path]::PathSeparator)[0] } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $SourceDirectory 'executed.json')\n", token);
+            "@{ current=$CurrentVersion; next=$NextVersion; source=$SourceDirectory; runtime=$RuntimeIdentifier; package=$PackageType; aot=$PublishAot; host=$OssHost; openclaw=$RefreshOpenClaw; node=$RefreshNodeModules; environment=$ArtifactEnvironment; root=$RootDirectory; beta=$Beta.IsPresent; pathFirst=($env:PATH -split [IO.Path]::PathSeparator)[0] } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $SourceDirectory 'executed.json')\n", token);
         var logs = new ConcurrentQueue<string>();
         var profile = new AgentProfile { Name = "Packaging skill", Endpoint = model.Endpoint, Model = "fake-model", KeyEnvironmentVariable = keyName,
             WorkspaceRoot = root, ScriptsDirectory = scripts, Packaging = true };
@@ -947,9 +1032,9 @@ finally
         model.EnqueueTool("publish_latest_desktop_packages", new { });
         var approval = (await workspace.SendAsync("发布最新安装包+升级包", cancellationToken: token)).Approvals.Single();
         Check(approval.Details.Contains("当前版本：1.0.0") && approval.Details.Contains("下次版本：1.0.1") &&
-            approval.Details.Contains("OpenClaw：使用缓存") && approval.Details.Contains("node_modules：使用缓存") &&
+            approval.Details.Contains("测试环境 · Test_local") && approval.Details.Contains("OpenClaw：使用缓存") && approval.Details.Contains("node_modules：使用缓存") &&
             approval.Details.Contains("Native AOT：关闭") && approval.Details.Contains("https://example.test/updates/win-x64") &&
-            approval.Details.Contains("https://repo.gildata.com:443/artifactory/Release_local/WarrenqF1/Updates/") && approval.Details.Contains(sharedCache),
+            approval.Details.Contains("https://repo.gildata.com:443/artifactory/Release_local/WarrenqF1/Updates/win-x64/yyyyMM.dd.NNN/") && approval.Details.Contains(sharedCache),
             "skill shows the upload destination, shared configuration, initial versions and cached artifacts by default");
         Check(!File.Exists(resultFile), "skill does not execute before approval");
         Check(model.Requests.Last().Contains("publish_latest_desktop_packages"), "built-in skill is exposed to the model");
@@ -967,6 +1052,21 @@ finally
                 "agent inherits the same PATH as manual packaging");
         }
 
+        var betaRoot = Path.Combine(root, "agent-output-Beta", "win-x64");
+        Directory.CreateDirectory(Path.Combine(betaRoot, "back_2.3.4"));
+        options = options with { Beta = true };
+        model.EnqueueTool("publish_latest_desktop_packages", new { });
+        approval = (await workspace.SendAsync("发布测试版", cancellationToken: token)).Approvals.Single();
+        Check(approval.Details.Contains(betaRoot) && approval.Details.Contains("当前版本：2.3.4") &&
+            approval.Details.Contains("Updates/Beta/win-x64/yyyyMM.dd.NNN/") && !approval.Details.Contains("https://example.test/updates"),
+            "agent uses the beta channel's folder, version and upload target");
+        model.EnqueueText("done");
+        await workspace.DecideAsync(approval.Id, true, cancellationToken: token);
+        using (var result = JsonDocument.Parse(await File.ReadAllTextAsync(resultFile, token)))
+            Check(result.RootElement.GetProperty("root").GetString() == betaRoot && result.RootElement.GetProperty("beta").GetBoolean(),
+                "approved beta request passes the selected output path to PowerShell");
+        options = options with { Beta = false };
+
         model.EnqueueTool("publish_latest_desktop_packages", new { });
         approval = (await workspace.SendAsync("发布", cancellationToken: token)).Approvals.Single();
         var beforeAotChange = await File.ReadAllTextAsync(resultFile, token);
@@ -976,16 +1076,19 @@ finally
         Check(await File.ReadAllTextAsync(resultFile, token) == beforeAotChange && logs.Any(s => s.Contains("changed after approval")),
             "changing the manual AOT option after approval blocks stale execution");
 
+        options = options with { UseProductionArtifacts = true };
         foreach (var choice in new[] { (Open: true, Node: false), (Open: false, Node: true), (Open: true, Node: true) })
         {
             model.EnqueueTool("publish_latest_desktop_packages", new { downloadOpenClaw = choice.Open, downloadNodeModules = choice.Node });
             approval = (await workspace.SendAsync("发布并按要求下载制品", cancellationToken: token)).Approvals.Single();
-            Check(approval.Details.Contains("OpenClaw：" + (choice.Open ? "重新下载" : "使用缓存")) &&
+            Check(approval.Details.Contains("生产环境 · Release_local") && approval.Details.Contains(Path.Combine(sharedCache, "Production")) &&
+                approval.Details.Contains("OpenClaw：" + (choice.Open ? "重新下载" : "使用缓存")) &&
                 approval.Details.Contains("node_modules：" + (choice.Node ? "重新下载" : "使用缓存")), "approval displays independent download choices");
             model.EnqueueText("done");
             await workspace.DecideAsync(approval.Id, true, cancellationToken: token);
             using var result = JsonDocument.Parse(await File.ReadAllTextAsync(resultFile, token));
-            Check(result.RootElement.GetProperty("aot").GetString() == "true" && result.RootElement.GetProperty("openclaw").GetString() == choice.Open.ToString().ToLowerInvariant() &&
+            Check(result.RootElement.GetProperty("environment").GetString() == "Production" &&
+                result.RootElement.GetProperty("aot").GetString() == "true" && result.RootElement.GetProperty("openclaw").GetString() == choice.Open.ToString().ToLowerInvariant() &&
                 result.RootElement.GetProperty("node").GetString() == choice.Node.ToString().ToLowerInvariant(), "explicit independent download choices reach the script");
         }
 

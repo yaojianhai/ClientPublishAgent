@@ -7,7 +7,8 @@
 	[string]$ClientVersion,
 	[string]$SourceDirectory = $env:CLIENT_PUBLISH_SOURCE_DIRECTORY,
 	[ValidatePattern('^[A-Za-z][A-Za-z0-9.-]*$')]
-	[string]$BundleIdentifier = "com.gildata.warrenqf1"
+	[string]$BundleIdentifier = "com.gildata.warrenqf1",
+	[switch]$Beta
 )
 
 $ErrorActionPreference = "Stop"
@@ -23,7 +24,7 @@ foreach ($command in "dpkg-deb", "readelf", "find", "chmod", "ln") {
 }
 
 $srcDirectory = if ([string]::IsNullOrWhiteSpace($SourceDirectory)) { Join-Path $repoRoot "src" } else { [System.IO.Path]::GetFullPath($SourceDirectory) }
-$iconFile = Join-Path $srcDirectory "WarrenqF1/Assets/Images/Logos/warrenq.png"
+
 if ([string]::IsNullOrWhiteSpace($PublishDirectory)) { $PublishDirectory = Join-Path $RootDirectory "StagingRelease" }
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) { $OutputDirectory = Join-Path $RootDirectory "output" }
 $PublishDirectory = [System.IO.Path]::GetFullPath($PublishDirectory)
@@ -35,11 +36,24 @@ $publishDirectoryPrefix = $PublishDirectory.TrimEnd([System.IO.Path]::DirectoryS
 if ($OutputDirectory -eq $PublishDirectory -or $OutputDirectory.StartsWith($publishDirectoryPrefix, [System.StringComparison]::Ordinal)) {
 	throw "安装包输出目录不能位于发布目录内：$OutputDirectory"
 }
+if ($Beta) { $iconFile = Join-Path $PublishDirectory "warrenq.png" }
+else { $iconFile = Join-Path $srcDirectory "WarrenqF1/Assets/Images/Logos/warrenq.png" }
 if (-not (Test-Path -LiteralPath $iconFile -PathType Leaf)) { throw "未找到 Linux 应用图标：$iconFile" }
 
+$installName = 'WarrenqF1'
+$packageName = 'warrenqf1'
+$displayName = 'Warrenq F1'
+if ($Beta) {
+	Assert-BetaSettings $PublishDirectory
+	$installName = 'WarrenqF1Beta'
+	$packageName = 'warrenqf1-beta'
+	$displayName = 'Warrenq F1 beta'
+	$BundleIdentifier = 'com.gildata.warrenqf1.beta'
+}
 $manifestFile = Join-Path $PublishDirectory "generalupdate.manifest.json"
 if (-not [string]::IsNullOrWhiteSpace($ClientVersion)) {
 	$manifest = [ordered]@{ mainAppName = "WarrenqF1.Desktop"; clientVersion = $ClientVersion; appType = "OssClient"; updateAppName = "WarrenqF1.Updater"; updatePath = "update/" }
+	if ($Beta) { $manifest.channel = 'beta' }
 	[System.IO.File]::WriteAllText($manifestFile, ($manifest | ConvertTo-Json -Compress), [System.Text.UTF8Encoding]::new($false))
 }
 if (-not (Test-Path -LiteralPath $manifestFile -PathType Leaf)) { throw "未找到发布清单：$manifestFile，请先执行 upgrade-linux.ps1。" }
@@ -68,12 +82,12 @@ $packageIdentifier = [guid]::NewGuid().ToString("N")
 $stagingDirectory = Join-Path ([System.IO.Path]::GetTempPath()) (".linux-package-" + $packageIdentifier)
 $debianArchitecture = switch ($RuntimeIdentifier) { "linux-arm64" { "arm64"; break } "linux-x64" { "amd64"; break } }
 $packageDirectory = Join-Path $stagingDirectory "package"
-$applicationDirectory = Join-Path $packageDirectory "opt/WarrenqF1"
+$applicationDirectory = Join-Path $packageDirectory "opt/$installName"
 $controlDirectory = Join-Path $packageDirectory "DEBIAN"
 $commandDirectory = Join-Path $packageDirectory "usr/bin"
 $desktopDirectory = Join-Path $packageDirectory "usr/share/applications"
 $iconDirectory = Join-Path $packageDirectory "usr/share/pixmaps"
-$packageFile = Join-Path $OutputDirectory "warrenqf1_${Version}_${debianArchitecture}.deb"
+$packageFile = Join-Path $OutputDirectory "${packageName}_${Version}_${debianArchitecture}.deb"
 $temporaryPackageFile = Join-Path $stagingDirectory "warrenqf1.deb"
 $temporaryOutputFile = Join-Path $OutputDirectory (".linux-package-" + $packageIdentifier + ".deb")
 $utf8 = [System.Text.UTF8Encoding]::new($false)
@@ -86,9 +100,9 @@ try {
 	$launcher = @'
 #!/bin/sh
 set -eu
-source_dir=/opt/WarrenqF1
+source_dir=/opt/{{INSTALL_NAME}}
 package_version="{{VERSION}}"
-runtime_parent="${XDG_DATA_HOME:-$HOME/.local/share}/WarrenqF1"
+runtime_parent="${XDG_DATA_HOME:-$HOME/.local/share}/{{INSTALL_NAME}}"
 application_dir="$runtime_parent/application"
 package_marker="$runtime_parent/.deb-version"
 mkdir -p -- "$runtime_parent"
@@ -126,36 +140,37 @@ if [ "$refresh" -eq 1 ]; then
 	trap - EXIT
 fi
 printf '%s\n' "$package_version" > "$package_marker"
-default_runtime="$HOME/.local/share/WarrenqF1"
+default_runtime="$HOME/.local/share/{{INSTALL_NAME}}"
 if [ "$runtime_parent" != "$default_runtime" ] && mkdir -p -- "$default_runtime"; then
 	printf '%s\n' "$runtime_parent" > "$default_runtime/.deb-runtime-path" || :
 fi
 flock -u 9
 exec 9>&-
 # Keep package identity after copying to the writable runtime, including updater and AI children.
-DEB_PACKAGE_NAME=warrenqf1
+DEB_PACKAGE_NAME={{PACKAGE_NAME}}
 GIO_LAUNCHED_DESKTOP_FILE=/usr/share/applications/{{BUNDLE_IDENTIFIER}}.desktop
 export DEB_PACKAGE_NAME GIO_LAUNCHED_DESKTOP_FILE
 cd -- "$application_dir"
 exec "$application_dir/WarrenqF1.Desktop" "$@"
 '@
-	$launcherPath = Join-Path $applicationDirectory "warrenqf1"
+	$launcherPath = Join-Path $applicationDirectory $packageName
+	$launcher = $launcher.Replace("{{INSTALL_NAME}}", $installName).Replace("{{PACKAGE_NAME}}", $packageName)
 	[System.IO.File]::WriteAllText($launcherPath, ($launcher.Replace("{{VERSION}}", $Version).Replace("{{BUNDLE_IDENTIFIER}}", $BundleIdentifier).Replace("`r`n", "`n") + "`n"), $utf8)
-	& ln -s /opt/WarrenqF1/warrenqf1 (Join-Path $commandDirectory "warrenqf1")
+	& ln -s "/opt/$installName/$packageName" (Join-Path $commandDirectory $packageName)
 	if ($LASTEXITCODE -ne 0) { throw "无法创建 Warrenq F1 启动命令链接。" }
 	$desktopEntry = @"
 [Desktop Entry]
 Type=Application
-Name=Warrenq F1
-Comment=Warrenq F1 桌面终端
-Exec=/opt/WarrenqF1/warrenqf1
-TryExec=/opt/WarrenqF1/WarrenqF1.Desktop
+Name=$displayName
+Comment=$displayName 桌面终端
+Exec=/opt/$installName/$packageName
+TryExec=/opt/$installName/WarrenqF1.Desktop
 Icon=$BundleIdentifier
 Terminal=false
 Categories=Office;Finance;
 StartupNotify=true
 StartupWMClass=WarrenqF1.Desktop
-X-WarrenqF1-Package=warrenqf1
+X-WarrenqF1-Package=$packageName
 "@
 	[System.IO.File]::WriteAllText((Join-Path $desktopDirectory "$BundleIdentifier.desktop"), ($desktopEntry.Replace("`r`n", "`n") + "`n"), $utf8)
 
@@ -163,16 +178,16 @@ X-WarrenqF1-Package=warrenqf1
 	$updaterDesktopEntry = @"
 [Desktop Entry]
 Type=Application
-Name=Warrenq F1 更新器
-Exec=/opt/WarrenqF1/warrenqf1
-TryExec=/opt/WarrenqF1/WarrenqF1.Desktop
+Name=$displayName 更新器
+Exec=/opt/$installName/$packageName
+TryExec=/opt/$installName/WarrenqF1.Desktop
 Icon=$BundleIdentifier
 NoDisplay=true
 Terminal=false
 StartupWMClass=WarrenqF1.Updater
-X-WarrenqF1-Package=warrenqf1
+X-WarrenqF1-Package=$packageName
 "@
-	[System.IO.File]::WriteAllText((Join-Path $desktopDirectory "WarrenqF1.Updater.desktop"), ($updaterDesktopEntry.Replace("`r`n", "`n") + "`n"), $utf8)
+	[System.IO.File]::WriteAllText((Join-Path $desktopDirectory "$installName.Updater.desktop"), ($updaterDesktopEntry.Replace("`r`n", "`n") + "`n"), $utf8)
 
 	$postinst = @'
 #!/bin/sh
@@ -185,7 +200,7 @@ if [ "$1" = configure ]; then
 	fi
 	application_entry='/usr/share/applications/{{BUNDLE_IDENTIFIER}}.desktop'
 	shortcut_name='{{BUNDLE_IDENTIFIER}}.desktop'
-	shortcut_marker='X-WarrenqF1-Package=warrenqf1'
+	shortcut_marker='X-WarrenqF1-Package={{PACKAGE_NAME}}'
 	find_desktop_directory() {
 		user_name=$1
 		user_home=$2
@@ -248,9 +263,9 @@ case "$1" in
 				case "$login_shell" in */nologin|*/false|'') continue ;; esac
 				if command -v runuser >/dev/null 2>&1; then
 					runuser -u "$user_name" -- env HOME="$user_home" sh -ec '
-						default_runtime="$HOME/.local/share/WarrenqF1"
+						default_runtime="$HOME/.local/share/{{INSTALL_NAME}}"
 						remove_settings() {
-							case "$1" in /*/WarrenqF1) ;; *) return 0 ;; esac
+							case "$1" in /*/{{INSTALL_NAME}}) ;; *) return 0 ;; esac
 							if [ -f "$1/.deb-version" ]; then
 								rm -f -- "$1/application/network-settings.json"
 							fi
@@ -274,7 +289,7 @@ case "$1" in
 				fi
 				[ -n "$desktop_directory" ] || continue
 				shortcut="$desktop_directory/{{BUNDLE_IDENTIFIER}}.desktop"
-				if [ -f "$shortcut" ] && [ ! -L "$shortcut" ] && grep -Fxq 'X-WarrenqF1-Package=warrenqf1' "$shortcut"; then
+				if [ -f "$shortcut" ] && [ ! -L "$shortcut" ] && grep -Fxq 'X-WarrenqF1-Package={{PACKAGE_NAME}}' "$shortcut"; then
 					rm -f -- "$shortcut"
 				fi
 			done
@@ -289,6 +304,7 @@ esac
 '@
 	foreach ($maintenanceScript in @{ postinst = $postinst; postrm = $postrm }.GetEnumerator()) {
 		$contents = $maintenanceScript.Value.Replace("{{BUNDLE_IDENTIFIER}}", $BundleIdentifier)
+		$contents = $contents.Replace("{{INSTALL_NAME}}", $installName).Replace("{{PACKAGE_NAME}}", $packageName)
 		[System.IO.File]::WriteAllText((Join-Path $controlDirectory $maintenanceScript.Key), ($contents.Replace("`r`n", "`n") + "`n"), $utf8)
 	}
 
@@ -312,7 +328,7 @@ esac
 	$installedBytes = (Get-ChildItem -LiteralPath $packageDirectory -Recurse -File -Force | Measure-Object -Property Length -Sum).Sum
 	$installedSize = [long][Math]::Ceiling($installedBytes / 1024)
 	$control = @"
-Package: warrenqf1
+Package: $packageName
 Version: $Version
 Architecture: $debianArchitecture
 Maintainer: Warrenq F1
@@ -320,8 +336,8 @@ Section: utils
 Priority: optional
 Installed-Size: $installedSize
 Depends: libc6 (>= $minimumGlibc), libgcc-s1 | libgcc1, libstdc++6, zlib1g, libfontconfig1, libfreetype6, libx11-6, libice6, libsm6, libxext6, libxrandr2, libxi6, libxcursor1, libgl1, libssl3 | libssl3t64 | libssl1.1 (>= 1.1.1), util-linux
-Description: Warrenq F1 桌面终端
- 面向 Debian 系麒麟、统信桌面系统的 Warrenq F1 终端。
+Description: $displayName 桌面终端
+ 面向 Debian 系麒麟、统信桌面系统的 $displayName 终端。
  包含主程序、更新器和 Warrenq AI 运行依赖。
 "@
 	[System.IO.File]::WriteAllText((Join-Path $controlDirectory "control"), ($control.Replace("`r`n", "`n") + "`n"), $utf8)

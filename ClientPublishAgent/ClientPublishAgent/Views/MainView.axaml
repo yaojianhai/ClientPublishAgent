@@ -36,15 +36,25 @@
                             <TextBlock Text="共享依赖" FontWeight="SemiBold" VerticalAlignment="Center" />
                             <Button Grid.Column="1" Content="打开缓存目录" Tag="{Binding CachePath}" Click="OpenPath" Padding="10,4" />
                         </Grid>
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                            <CheckBox x:Name="UseProductionArtifactsInput" Content="使用生产环境"
+                                      IsChecked="{Binding UseProductionArtifacts, Mode=TwoWay}"
+                                      ToolTip.Tip="同时切换 OpenClaw 和 node_modules 的下载来源，不改变升级包上传地址。" />
+                            <TextBlock Grid.Column="1" Text="{Binding ArtifactEnvironmentLabel}" VerticalAlignment="Center"
+                                       HorizontalAlignment="Right" FontSize="13" FontWeight="SemiBold" />
+                        </Grid>
                         <TextBlock Text="{Binding CacheStatus}" TextWrapping="Wrap" FontSize="13" ToolTip.Tip="{Binding CachePath}" />
-                        <TextBlock Text="默认复用缓存，缺失时自动下载。" FontSize="13" Opacity="0.75" />
+                        <TextBlock Text="各环境独立缓存，缺失时自动下载。" FontSize="13" Opacity="0.75" />
                         <CheckBox x:Name="RefreshOpenClawInput" Content="重新下载 OpenClaw" IsChecked="{Binding RefreshOpenClaw, Mode=TwoWay}" />
                         <CheckBox x:Name="RefreshNodeModulesInput" IsChecked="{Binding RefreshNodeModules, Mode=TwoWay}"><TextBlock Text="重新下载 node_modules" /></CheckBox>
                     </StackPanel>
                     <TextBlock Text="发布类型" FontWeight="SemiBold" />
+                    <CheckBox x:Name="BetaReleaseInput" Content="发布 Warrenq F1 beta" IsChecked="{Binding IsBeta, Mode=TwoWay}"
+                              ToolTip.Tip="测试版使用同级的 -Beta 目录。手工打包和 Agent 最新版打包共用此选项。" />
                     <ComboBox ItemsSource="{Binding ReleaseTypes}" SelectedItem="{Binding SelectedReleaseType}" HorizontalAlignment="Stretch" />
-                    <TextBlock Text="生成升级包后自动压缩并上传至 Artifactory。" FontSize="13" Opacity="0.8"
-                               ToolTip.Tip="Release_local/WarrenqF1/Updates/ · 使用 ARTIFACTORY_API_TOKEN。首次建立基线和仅生成安装包时跳过。" />
+                    <TextBlock IsVisible="{Binding IsBeta}" Text="beta 使用独立升级基线和制品目录，连接测试环境时自动升级，连接上海站时跳过。" TextWrapping="Wrap" FontSize="13" />
+                    <TextBlock IsVisible="{Binding !IsBeta}" Text="生成升级包后自动压缩并上传至 Artifactory。" FontSize="13" Opacity="0.8"
+                               ToolTip.Tip="Release_local/WarrenqF1/Updates/系统架构/yyyyMM.dd.NNN/ · 使用 ARTIFACTORY_API_TOKEN。首次建立基线和仅生成安装包时跳过。" />
                     <CheckBox IsChecked="{Binding PublishAot}" Content="使用 Native AOT 发布（默认开启）" />
                     <TextBlock Text="Developer ID Application 签名身份（必填）" FontWeight="SemiBold" IsVisible="{Binding IsMacOSSelected}" />
                     <TextBox Text="{Binding SigningIdentity}" PlaceholderText="Developer ID Application: 团队名称 (TEAMID)" IsVisible="{Binding IsMacOSSelected}" />
@@ -70,7 +80,7 @@
                         <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6">
                             <Button Content="{Binding X64.PendingAction}" IsVisible="{Binding X64.HasPendingTask}" IsEnabled="{Binding !IsRunning}"
                                     Padding="8,4" Tag="upload-X64" Click="RunTaskClicked" />
-                            <Button Content="打开目录" Padding="8,4" Tag="{Binding X64.OutputPath}" Click="OpenPath" />
+                            <Button Content="打开目录" Padding="8,4" Tag="{Binding X64.OutputPath}" ToolTip.Tip="{Binding X64.OutputPath}" Click="OpenPath" />
                         </StackPanel>
                         <ProgressBar x:Name="X64Progress" Grid.Row="1" Grid.ColumnSpan="4" Value="{Binding X64.Progress, Mode=OneWay}"
                                      Maximum="100" Height="6" Margin="0,6,0,0" CornerRadius="3" />
@@ -85,7 +95,7 @@
                         <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6">
                             <Button Content="{Binding Arm64.PendingAction}" IsVisible="{Binding Arm64.HasPendingTask}" IsEnabled="{Binding !IsRunning}"
                                     Padding="8,4" Tag="upload-Arm64" Click="RunTaskClicked" />
-                            <Button Content="打开目录" Padding="8,4" Tag="{Binding Arm64.OutputPath}" Click="OpenPath" />
+                            <Button Content="打开目录" Padding="8,4" Tag="{Binding Arm64.OutputPath}" ToolTip.Tip="{Binding Arm64.OutputPath}" Click="OpenPath" />
                         </StackPanel>
                         <ProgressBar x:Name="Arm64Progress" Grid.Row="1" Grid.ColumnSpan="4" Value="{Binding Arm64.Progress, Mode=OneWay}"
                                      Maximum="100" Height="6" Margin="0,6,0,0" CornerRadius="3" />

@@ -103,14 +103,14 @@ public partial class MainView : UserControl
                     Text = upload is not null
                         ? upload.InstallerPending
                             ? $"{viewModel.SelectedSystem} {upload.Architecture} 升级包已上传。使用已校验的归档补做安装包，无需重新编译、公证或上传。是否继续？"
-                            : $"将 {viewModel.SelectedSystem} {upload.Architecture} 升级包补传到 Artifactory 的 Release_local/WarrenqF1/Updates/。组合任务会在上传成功后继续制作安装包。是否继续？"
-                        : $"{viewModel.SelectedSystem} · {viewModel.SelectedReleaseType}\n" +
-                        (viewModel.X64.Selected ? $"x64　{viewModel.X64.CurrentVersion} → {viewModel.X64.NextVersion}\n" : "") +
-                        (viewModel.Arm64.Selected ? $"arm64　{viewModel.Arm64.CurrentVersion} → {viewModel.Arm64.NextVersion}\n" : "") +
+                            : $"将 {viewModel.SelectedSystem} {upload.Architecture} 升级包补传到 Artifactory 的 {viewModel.UpdateRepository(upload)}。优先复用原编号，组合任务上传成功后继续制作安装包。是否继续？"
+                        : $"{viewModel.SelectedSystem} · {(viewModel.IsBeta ? "Warrenq F1 beta" : "Warrenq F1")} · {viewModel.SelectedReleaseType}\n共享依赖 · {viewModel.ArtifactEnvironmentLabel}\n" +
+                        (viewModel.X64.Selected ? $"x64　{viewModel.X64.CurrentVersion} → {viewModel.X64.NextVersion}\n{viewModel.X64.OutputPath}\n" : "") +
+                        (viewModel.Arm64.Selected ? $"arm64　{viewModel.Arm64.CurrentVersion} → {viewModel.Arm64.NextVersion}\n{viewModel.Arm64.OutputPath}\n" : "") +
                         (action == "notary" ? "校验原签名 DMG 及暂存目录，继续公证，不重新编译。" :
                          resume ? "校验上次编译结果，可复用时直接继续打包，否则拉取代码并重新编译。" :
                          viewModel.IsBatch ? "两个架构共用一次 git pull --ff-only 和依赖下载，随后并行打包。" : "打包前将执行 git pull --ff-only。") +
-                        (viewModel.SelectedReleaseType == "安装包" ? "" : "\n生成升级包后将自动上传到 Artifactory 的 Release_local/WarrenqF1/Updates/。\n") +
+                        (viewModel.SelectedReleaseType == "安装包" ? "" : $"\n升级包自动上传到 {viewModel.UpdateRepository()}，按北京时间每天从 000 递增。\n") +
                         (viewModel.SelectedReleaseType == "升级+安装包" ? "有升级包时，上传成功后再输出安装包。\n" : "") +
                         "请确认已检查本地修改并备份发布目录。脚本可能清理暂存目录，更新旧版本基线和差分产物。是否继续？",
                     TextWrapping = Avalonia.Media.TextWrapping.Wrap

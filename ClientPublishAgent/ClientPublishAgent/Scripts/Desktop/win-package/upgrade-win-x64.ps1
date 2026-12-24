@@ -7,17 +7,26 @@
 	[string]$SourceDirectory = $env:CLIENT_PUBLISH_SOURCE_DIRECTORY,
 	[bool]$BackupStagingRelease = $true,
 	[ref]$DeferredUpload,
-	[ValidateSet("upgrade","upgrade-installer","installer")][string]$PackageType = "upgrade"
+	[ValidateSet("upgrade","upgrade-installer","installer")][string]$PackageType = "upgrade",
+	[switch]$Beta
 )
 
 $ErrorActionPreference = "Stop"
 $configScript = Join-Path $PSScriptRoot "publish-config.ps1"
 . $configScript
 . (Join-Path (Split-Path -Parent $PSScriptRoot) "publish-root-config.ps1")
-$OssHost = Resolve-DesktopOssHost -RuntimeIdentifier $RuntimeIdentifier -OssHost $OssHost
+if (!$Beta) { $OssHost = Resolve-DesktopOssHost -RuntimeIdentifier $RuntimeIdentifier -OssHost $OssHost }
 # 必须与 publish-win-x64.ps1 和安装包脚本使用同一发布根目录。
 $rootDirectory = if ([string]::IsNullOrWhiteSpace($RootDirectory)) { Get-WindowsPublishRootDirectory -RuntimeIdentifier $RuntimeIdentifier } else { [System.IO.Path]::GetFullPath($RootDirectory) }
 $stagingDirectory = Join-Path $rootDirectory "StagingRelease"
+if ($Beta) {
+	Assert-BetaPublishRoot $rootDirectory $RuntimeIdentifier
+	Assert-BetaSettings $stagingDirectory
+	if ($PackageType -ne 'installer' -and [IO.File]::Exists((Join-Path $rootDirectory 'OldRelease/generalupdate.manifest.json'))) {
+		Assert-BetaSettings (Join-Path $rootDirectory 'OldRelease')
+		$OssHost = Resolve-BetaOssHost $SourceDirectory $RuntimeIdentifier
+	}
+}
 . (Join-Path $PSScriptRoot "release-windows.ps1")
 
 function Read-SemanticVersion {
@@ -50,12 +59,13 @@ $manifest = [ordered]@{
 	updateAppName = "WarrenqF1.Updater.exe"
 	updatePath = "update/"
 }
+if ($Beta) { $manifest.channel = 'beta' }
 [System.IO.File]::WriteAllText((Join-Path $stagingDirectory "generalupdate.manifest.json"), ($manifest | ConvertTo-Json -Compress), [System.Text.UTF8Encoding]::new($false))
 
 if ($PackageType -ne 'installer') { Assert-DesktopUploadReady $rootDirectory $RuntimeIdentifier }
 $generated = $false
-Complete-WindowsRelease $rootDirectory $CurrentVersion $NextVersion $PackageType $BackupStagingRelease $OssHost ([ref]$generated)
+Complete-WindowsRelease $rootDirectory $CurrentVersion $NextVersion $PackageType $BackupStagingRelease $OssHost ([ref]$generated) -Beta:$Beta
 if ($generated) {
 	$installer = if ($PackageType -eq 'upgrade-installer') { @{ Enabled = $true } }
-	Publish-DesktopArchive $rootDirectory $RuntimeIdentifier $CurrentVersion $NextVersion $DeferredUpload $installer
+	Publish-DesktopArchive $rootDirectory $RuntimeIdentifier $CurrentVersion $NextVersion $DeferredUpload $installer -Beta:$Beta
 }

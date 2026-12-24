@@ -5,6 +5,7 @@ param(
 	[Parameter(Mandatory, ParameterSetName='New')][string]$CurrentVersion,
 	[Parameter(Mandatory, ParameterSetName='New')][string]$NextVersion,
 	[Parameter(ParameterSetName='New')][hashtable]$Installer,
+	[Parameter(ParameterSetName='New')][switch]$Beta,
 	[Parameter(Mandatory, ParameterSetName='Retry')][switch]$Retry
 )
 
@@ -67,7 +68,10 @@ function New-DeliveryManifest($History, $Record, $Files) {
 		foreach ($file in $manifest.mainAppName, ('update/' + $manifest.updateAppName), 'update-settings.json') {
 			Assert-UpgradeFile (Join-Path $source $file)
 		}
-		$null = [IO.File]::ReadAllText((Join-Path $source 'update-settings.json')) | ConvertFrom-Json
+		$settings = [IO.File]::ReadAllText((Join-Path $source 'update-settings.json')) | ConvertFrom-Json
+		if (($settings.Channel -eq 'beta') -ne [bool]$state.Beta -or ($manifest.channel -eq 'beta') -ne [bool]$state.Beta) {
+			throw '升级基线与发布渠道不一致，已停止归档。'
+		}
 		$name = "full_v$NextVersion.zip"
 		$path = Join-Path $directory $name
 		$tempZip = "$path.$([guid]::NewGuid().ToString('N')).tmp"
@@ -89,6 +93,7 @@ function New-DeliveryManifest($History, $Record, $Files) {
 	}
 	Add-Member -InputObject $full -NotePropertyName Size -NotePropertyValue $length -Force
 	Add-Member -InputObject $full -NotePropertyName Deltas -NotePropertyValue $steps.ToArray() -Force
+	if ($state.Beta) { Add-Member -InputObject $full -NotePropertyName Channel -NotePropertyValue 'beta' -Force }
 	return ConvertTo-Json -InputObject @($full) -Depth 8 -Compress
 }
 
@@ -157,9 +162,78 @@ function New-UpgradeArchive($Destination) {
 	Write-Host "升级归档：$Destination"
 }
 
+function Get-UpgradeBuildDay {
+	# 打包机的本地时区可能不同，统一按北京时间切换日期。
+	return [DateTimeOffset]::UtcNow.ToOffset([TimeSpan]::FromHours(8)).ToString('yyyyMM.dd', [Globalization.CultureInfo]::InvariantCulture)
+}
+
+function Get-UpgradeFolder($Client, $Uri) {
+	$response = $Client.GetAsync($Uri).GetAwaiter().GetResult()
+	try {
+		$status = [int]$response.StatusCode
+		if ($status -eq 404) { return $null }
+		if ($status -in 408,429,500,502,503,504) { throw [Net.Http.HttpRequestException]::new("目录查询 HTTP $status") }
+		if ($status -ne 200) { throw "制品库目录查询失败 HTTP $status，请检查目录读取权限：$Uri" }
+		$folder = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json -ErrorAction Stop
+		if ($folder.children -isnot [array]) { throw "制品库目录响应无效，未分配编号：$Uri" }
+		return $folder
+	} finally { $response.Dispose() }
+}
+
+function Resolve-UpgradeBuild($Client, $Storage, $Destination, $FileName) {
+	$day = Get-UpgradeBuildDay
+	if ($state.UploadBuild) {
+		$previous = [string]$state.UploadBuild
+		if ($previous -cnotmatch '\A[0-9]{6}\.[0-9]{2}\.[0-9]{3}\z') { throw '补传记录中的制品目录编号无效。' }
+		# 断网或跨天补传仍用原目录，交给后续 HEAD 核对已上传的同名 ZIP。
+		$existing = Get-UpgradeFolder $Client "$Storage/$previous"
+		if ($existing -and ($existing.children.Count -eq 0 -or $existing.children.uri -ccontains "/$FileName")) {
+			return $previous
+		}
+		$day = $previous.Substring(0,9)
+	}
+	$prefix = "/$day."
+	$next = 0
+	# 按渠道和系统分别取远端最大序号。目录冲突时重新查询，不能覆盖其他打包机的制品。
+	for ($attempt = 0; $attempt -lt 10; $attempt++) {
+		$folder = Get-UpgradeFolder $Client $Storage
+		foreach ($item in $folder.children) {
+			if ($item.folder -eq $true -and $item.uri.StartsWith($prefix, [StringComparison]::Ordinal) -and
+				$item.uri.Substring($prefix.Length) -cmatch '\A[0-9]{3}\z') {
+				$next = [Math]::Max($next, 1 + [int]$Matches[0])
+			}
+		}
+		if ($next -gt 999) { throw "$RuntimeIdentifier 在 $day 的制品编号已用完（000–999）。" }
+		$build = $day + '.' + $next.ToString('D3', [Globalization.CultureInfo]::InvariantCulture)
+		$create = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Put, "$Destination/$build/")
+		try {
+			$create.Headers.Add('If-None-Match', '*')
+			$response = $Client.SendAsync($create).GetAwaiter().GetResult()
+			try {
+				$status = [int]$response.StatusCode
+				if ($status -in 409,412) { $next++; continue }
+				if ($status -in 408,429,500,502,503,504) { throw [Net.Http.HttpRequestException]::new("目录创建 HTTP $status") }
+				if ($status -notin 200,201,204 -or $response.Content.Headers.ContentType.MediaType -eq 'text/html') {
+					throw "创建制品目录失败 HTTP $status：$Destination/$build/"
+				}
+			} finally { $response.Dispose() }
+		} finally { $create.Dispose() }
+		# 发送 ZIP 前持久化编号。重试只从受信任的固定仓库地址与此编号拼接目标。
+		Add-Member -InputObject $state -NotePropertyName UploadBuild -NotePropertyValue $build -Force
+		Save-UploadState
+		return $build
+	}
+	throw '多次创建制品目录冲突，请稍后补传。'
+}
+
 function Send-UpgradeArchive($Path, $Hash) {
 	Write-Host '[阶段] 上传升级包'
-	$url = 'https://repo.gildata.com:443/artifactory/Release_local/WarrenqF1/Updates/' + [IO.Path]::GetFileName($Path)
+	$channel = if ($state.Beta) { 'Beta/' } else { '' }
+	$base = 'https://repo.gildata.com:443/artifactory'
+	$repoPath = "Release_local/WarrenqF1/Updates/$channel$RuntimeIdentifier"
+	$destination = "$base/$repoPath"
+	$storage = "$base/api/storage/$repoPath"
+	$fileName = [IO.Path]::GetFileName($Path)
 	$token = Get-OpenClawApiToken
 	$handler = [Net.Http.HttpClientHandler]::new()
 	$handler.AllowAutoRedirect = $false
@@ -171,8 +245,12 @@ function Send-UpgradeArchive($Path, $Hash) {
 		for ($attempt = 1; $attempt -le 3; $attempt++) {
 			$status = 0
 			$response = $null
-			$content = [Net.Http.StreamContent]::new([IO.File]::OpenRead($Path))
+			$content = $null
 			try {
+				$build = Resolve-UpgradeBuild $client $storage $destination $fileName
+				$url = "$destination/$build/$fileName"
+				Write-Host "升级包上传目标：$url"
+				$content = [Net.Http.StreamContent]::new([IO.File]::OpenRead($Path))
 				$content.Headers.ContentType = [Net.Http.Headers.MediaTypeHeaderValue]::new('application/zip')
 				# 对同名制品先核对摘要，网络中断后的重试也能识别上次已成功的上传。
 				$probe = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Head, $url)
@@ -186,7 +264,7 @@ function Send-UpgradeArchive($Path, $Hash) {
 						throw "远端已有同名制品且无法确认内容一致，未覆盖：$url"
 					}
 				} finally { $probe.Dispose() }
-				if ([int]$response.StatusCode -in 404,405) {
+				if ([int]$response.StatusCode -eq 404) {
 					$response.Dispose()
 					$put = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Put, $url)
 					try {
@@ -212,13 +290,13 @@ function Send-UpgradeArchive($Path, $Hash) {
 					Write-Host "[结果] 升级包已上传：$url"
 					return
 				}
-				if ($status -notin 408,429,500,502,503,504) {
+				if ($status -notin 408,409,412,429,500,502,503,504) {
 					throw "Artifactory 上传失败 HTTP $status，请检查 Release_local/WarrenqF1/Updates/ 写入权限和同名制品。"
 				}
 			} catch [Net.Http.HttpRequestException], [OperationCanceledException] {
 				$status = '网络异常或超时'
 			} finally {
-				$content.Dispose()
+				if ($content) { $content.Dispose() }
 				if ($response) { $response.Dispose() }
 			}
 			if ($attempt -eq 3) { throw "Artifactory 上传失败（$status），已尝试 3 次。" }
@@ -255,7 +333,12 @@ try {
 	} else {
 		if ([IO.File]::Exists($pending)) { throw "上次升级包尚未上传，请先补传：$pending" }
 		if ($uploaded) { throw '上次安装包尚未完成，请先补做安装包。' }
-		$state = [pscustomobject]@{ Current=$CurrentVersion; Next=$NextVersion; Format='plan-v2'; Hash=''; Installer=$Installer }
+		$state = [pscustomobject]@{ Current=$CurrentVersion; Next=$NextVersion; Format='plan-v2'; Hash=''; Installer=$Installer; Beta=$Beta.IsPresent }
+	}
+	# 补传与补做使用原发布渠道。旧版正式记录没有 Beta 字段。
+	if ($state.Beta) {
+		. (Join-Path $PSScriptRoot 'publish-root-config.ps1')
+		Assert-BetaPublishRoot $RootDirectory $RuntimeIdentifier
 	}
 	foreach ($version in $CurrentVersion, $NextVersion) {
 		if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw "升级版本号无效：$version" }

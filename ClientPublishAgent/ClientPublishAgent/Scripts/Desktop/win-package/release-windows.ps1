@@ -1,4 +1,4 @@
-﻿function Get-WindowsRetryFingerprint($Options, $Source, $Stage) {
+﻿function Get-WindowsRetryFingerprint($Options, $Source, $Stage, [ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test') {
 	if (-not $Source -or -not [IO.File]::Exists((Join-Path $Stage 'WarrenqF1.Desktop.exe'))) { return }
 	$commit = & git -C $Source rev-parse HEAD
 	if ($LASTEXITCODE -ne 0) { return }
@@ -6,27 +6,28 @@
 	$dirty = & git -C $Source status --porcelain -- ':/' ':(exclude,top,glob)External/GeneralUpdate.Tools.Cmd/*.cs'
 	if ($LASTEXITCODE -ne 0 -or $dirty) { return }
 	. (Join-Path (Split-Path $PSScriptRoot) 'publish-openclaw.ps1')
-	$cache = Get-OpenClawArtifactDirectory (Split-Path $Stage)
-	$parts = @($Options, $commit, (Get-OpenClawTreeHash $Stage))
-	foreach ($path in (Join-Path $cache 'openclaw-release.tgz'), (Join-Path $cache 'node_modules.7z'),
+	$cache = Get-OpenClawArtifactDirectory (Split-Path $Stage) $ArtifactEnvironment
+	$repository = Get-OpenClawArtifactSource $cache $ArtifactEnvironment
+	$parts = @($Options, $ArtifactEnvironment, $commit, (Get-OpenClawTreeHash $Stage))
+	foreach ($path in (Join-Path $cache ([IO.Path]::GetFileName($repository.OpenClawUrl))), (Join-Path $cache 'node_modules.7z'),
 		(Join-Path $PSScriptRoot 'publish-win-x64.ps1'), (Join-Path (Split-Path $PSScriptRoot) 'publish-openclaw.ps1')) {
 		$parts += (Get-FileHash -LiteralPath $path).Hash
 	}
 	return ($parts -join '|')
 }
 
-function Save-WindowsRetry($Path, $Options, $Source, $Stage) {
-	$fingerprint = Get-WindowsRetryFingerprint $Options $Source $Stage
+function Save-WindowsRetry($Path, $Options, $Source, $Stage, [ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test') {
+	$fingerprint = Get-WindowsRetryFingerprint $Options $Source $Stage $ArtifactEnvironment
 	if ($fingerprint) {
 		@{ Fingerprint=$fingerprint } | ConvertTo-Json | Set-Content -LiteralPath $Path -Encoding utf8
 		Write-Host '已记录编译结果，重试时将校验后复用。'
 	}
 }
 
-function Test-WindowsRetry($Path, $Options, $Source, $Stage) {
+function Test-WindowsRetry($Path, $Options, $Source, $Stage, [ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test') {
 	try {
 		$saved = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
-		$actual = Get-WindowsRetryFingerprint $Options $Source $Stage
+		$actual = Get-WindowsRetryFingerprint $Options $Source $Stage $ArtifactEnvironment
 		return $actual -and $saved.Fingerprint -ceq $actual
 	} catch { Write-Warning "上次结果无法校验，将重新编译：$_"; return $false }
 }
@@ -45,7 +46,7 @@ function Resolve-WindowsNsis {
 }
 
 function Assert-WindowsRelease {
-	param($Root, $Current, $Next, $Kind, [bool]$Backup)
+	param($Root, $Current, $Next, $Kind, [bool]$Backup, [switch]$Beta)
 	foreach ($value in $Current, $Next) {
 		if ($value -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') { throw "版本号无效：$value" }
 	}
@@ -57,7 +58,8 @@ function Assert-WindowsRelease {
 	if ($Kind -ne 'upgrade') {
 		# 组合任务的安装工具在升级包发布后检查，避免 NSIS 缺失阻塞升级。
 		if ($Kind -eq 'installer') { [void](Resolve-WindowsNsis) }
-		if (Test-Path -LiteralPath (Join-Path $Root "output/setup/$Next.exe")) { throw "安装包 $Next.exe 已存在，未覆盖。" }
+		$file = if ($Beta) { "$Next-beta.exe" } else { "$Next.exe" }
+		if (Test-Path -LiteralPath (Join-Path $Root "output/setup/$file")) { throw "安装包 $file 已存在，未覆盖。" }
 	}
 	if ($Kind -eq 'installer') { return }
 	$old = Join-Path $Root 'OldRelease'
@@ -81,19 +83,20 @@ function Assert-WindowsRelease {
 }
 
 function New-WindowsInstaller {
-	param($Staging, $Version, $Destination)
+	param($Staging, $Version, $Destination, [switch]$Beta)
+	$template = if ($Beta) { 'Beta.nsi' } else { 'CEIS.nsi' }
 	$nsis = Resolve-WindowsNsis
 	$arguments = @('/V2', "/DRUNDIR=$([IO.Path]::GetDirectoryName($Destination))", '/DISREMOVEUSERS=0',
 		"/DSCRIPTDIR=$PSScriptRoot", "/DPRODUCT_VERSION=$Version", "/DPRODUCT_MAINVERSION=$Version",
-		"/DReleaseFile=$Staging", "/DOutPutFile=$Destination", (Join-Path $PSScriptRoot 'CEIS.nsi'))
+		"/DReleaseFile=$Staging", "/DOutPutFile=$Destination", (Join-Path $PSScriptRoot $template))
 	& $nsis @arguments
 	if ($LASTEXITCODE -ne 0) { throw "Windows 安装包打包失败，退出代码：$LASTEXITCODE" }
 }
 
 # 所有新文件都在输出盘准备，提交时只重命名。升级清单最后替换。
 function Complete-WindowsRelease {
-	param($Root, $Current, $Next, $Kind, [bool]$Backup, $HostUrl, [ref]$GeneratedDelta, [string]$InstallerSource)
-	Assert-WindowsRelease $Root $Current $Next $Kind $Backup
+	param($Root, $Current, $Next, $Kind, [bool]$Backup, $HostUrl, [ref]$GeneratedDelta, [string]$InstallerSource, [switch]$Beta)
+	Assert-WindowsRelease $Root $Current $Next $Kind $Backup -Beta:$Beta
 	$stage = if ($Kind -eq 'installer' -and $InstallerSource) { $InstallerSource } else { Join-Path $Root 'StagingRelease' }
 	$old = Join-Path $Root 'OldRelease'
 	$patches = Join-Path $Root 'OutputPatchPackage'
@@ -121,10 +124,11 @@ function Complete-WindowsRelease {
 		# 首次建立基线时没有升级文件，仍在本次事务内直接制作安装包。
 		if ($Kind -ne 'upgrade' -and -not $delta) {
 			Write-Host '[阶段] 生成安装包'
-			$installer = Join-Path $work "$Next.exe"
-			New-WindowsInstaller $stage $Next $installer
+			$file = if ($Beta) { "$Next-beta.exe" } else { "$Next.exe" }
+			$installer = Join-Path $work $file
+			New-WindowsInstaller $stage $Next $installer -Beta:$Beta
 			if (-not [IO.File]::Exists($installer) -or [IO.FileInfo]::new($installer).Length -eq 0) { throw '安装程序缺失或为空。' }
-			$files[$installer] = Join-Path $Root "output/setup/$Next.exe"
+			$files[$installer] = Join-Path $Root "output/setup/$file"
 		}
 		if (-not $InstallerSource) { Write-Host '[阶段] 校验并备份' }
 		if ($Backup) {

@@ -10,12 +10,14 @@ $ErrorActionPreference = 'Stop'
 $next = $State.Next
 $current = $State.Current
 $settings = $State.Installer
+$beta = [bool]$State.Beta
 
 if ($RuntimeIdentifier -like 'osx-*') {
 	Write-Host '[阶段] 输出 macOS 安装包'
 	$output = $settings.OutputDirectory
 	[void][IO.Directory]::CreateDirectory($output)
-	$target = Join-Path $output "WarrenqF1-$next-$RuntimeIdentifier.dmg"
+	$prefix = if ($beta) { 'WarrenqF1-beta' } else { 'WarrenqF1' }
+	$target = Join-Path $output "$prefix-$next-$RuntimeIdentifier.dmg"
 	$temp = Join-Path $output ('.installer-' + [guid]::NewGuid().ToString('N') + '.tmp')
 	$zip = [IO.Compression.ZipFile]::OpenRead($Archive)
 	try {
@@ -56,11 +58,11 @@ try {
 	if ($manifest.clientVersion -cne $next) { throw '安装包输入版本与已上传升级包不一致。' }
 	if ($RuntimeIdentifier -like 'win-*') {
 		. (Join-Path $PSScriptRoot 'win-package/release-windows.ps1')
-		Complete-WindowsRelease -Root $RootDirectory -Current $current -Next $next -Kind installer -Backup $false -InstallerSource $source
+		Complete-WindowsRelease -Root $RootDirectory -Current $current -Next $next -Kind installer -Backup $false -InstallerSource $source -Beta:$beta
 	} elseif ($RuntimeIdentifier -like 'linux-*') {
 		& (Join-Path $PSScriptRoot 'linux-package/linux-upgrade&package.ps1') -RuntimeIdentifier $RuntimeIdentifier `
 			-CurrentVersion $current -NextVersion $next -RootDirectory $RootDirectory -InstallerSource $source `
-			-SourceDirectory $settings.SourceDirectory -OutputDirectory $settings.OutputDirectory -BundleIdentifier $settings.BundleIdentifier
+			-SourceDirectory $settings.SourceDirectory -OutputDirectory $settings.OutputDirectory -BundleIdentifier $settings.BundleIdentifier -Beta:$beta
 	} else { throw "不支持的安装包平台：$RuntimeIdentifier" }
 } finally {
 	if ($work -and [IO.Directory]::Exists($work)) { [IO.Directory]::Delete($work,$true) }

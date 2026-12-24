@@ -32,11 +32,62 @@ function Assert-DesktopUploadReady($Root, $Runtime) {
 }
 
 # 组合任务先提交升级基线和备份，上传成功后才允许生成安装包。
-function Publish-DesktopArchive($Root, $Runtime, $Current, $Next, $DeferredUpload, $Installer = $null) {
+function Publish-DesktopArchive($Root, $Runtime, $Current, $Next, $DeferredUpload, $Installer = $null, [switch]$Beta) {
 	$request = @{ RootDirectory=$Root; RuntimeIdentifier=$Runtime; CurrentVersion=$Current; NextVersion=$Next }
+	if ($Beta) { $request.Beta = $true }
 	if ($null -ne $Installer) { $request.Installer = $Installer }
 	if ($null -ne $DeferredUpload) { $DeferredUpload.Value = $request }
 	else { & (Join-Path $PSScriptRoot 'publish-upgrade-archive.ps1') @request }
+}
+
+function Get-BetaPublishRoot([string]$Root, [string]$Runtime) {
+	$base = [IO.DirectoryInfo]::new($Root)
+	if ($base.Name -eq $Runtime) { $base = $base.Parent }
+	if (!$base) { throw '无法确定测试版的输出目录。' }
+	# 与 TaskCatalog.GetBetaRoot 一致。桌面端传入实际输出路径，独立运行时也支持正式版配置路径。
+	$project = if ($base.Parent) { Join-Path $base.Parent.FullName $base.Name } else { Join-Path $base.FullName 'WarrenqF1' }
+	if (!$project.EndsWith('-Beta', [StringComparison]::OrdinalIgnoreCase)) { $project += '-Beta' }
+	return Join-Path $project $Runtime
+}
+
+function Assert-BetaPublishRoot([string]$Root, [string]$Runtime) {
+	$directory = [IO.DirectoryInfo]::new($Root)
+	if ($directory.Name -ne $Runtime -or !$directory.Parent -or
+		!$directory.Parent.Name.EndsWith('-Beta', [StringComparison]::OrdinalIgnoreCase)) {
+		throw "测试版必须使用独立的 <项目名>-Beta/$Runtime 发布目录，请在组合入口传入 -Beta。"
+	}
+}
+
+function Assert-BetaSettings([string]$Stage) {
+	$config = Get-Content -LiteralPath (Join-Path $Stage 'update-settings.json') -Raw | ConvertFrom-Json -ErrorAction Stop
+	if ($config.Channel -cne 'beta' -or $config.Enabled -isnot [bool] -or !$config.Enabled -or
+		$config.AutoInstall -isnot [bool] -or !$config.AutoInstall -or !$config.AppSecretKey) {
+		throw '未生成有效的 beta 自动升级配置，请先更新终端源码。'
+	}
+}
+
+# 清单包含完整下载链接。与终端按相同站点和节点取址，失败时不写入正式地址。
+function Resolve-BetaOssHost([string]$SourceDirectory, [string]$Runtime) {
+	if (!$SourceDirectory) { throw '生成 beta 升级包需要终端源码目录。' }
+	$config = Get-Content -LiteralPath (Join-Path $SourceDirectory 'WarrenqF1/Configs/sites.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+	$group = $config.ServerGroups | Where-Object GroupKey -eq 'DebugServers'
+	$site = $group.Sites[1]
+	if ($site.Name -cne 'NGFT-Test' -or $site.Protocol -notin 'http','https') { throw '未找到测试站点 NGFT-Test。' }
+	$endpoint = [UriBuilder]::new($site.Protocol, $site.Server, $site.Port, $site.Url).Uri
+	$body = @{ServerNum='ServerList_Test1'; ProductCode='WarrenQ_API'; PlatformType='XFPC'} | ConvertTo-Json -Compress
+	$response = Invoke-RestMethod -Method Post -Uri $endpoint -ContentType 'application/json' -Body $body -TimeoutSec 30 -ErrorAction Stop
+	$node = $response.data.serverlist | Where-Object name -eq 'WarrenqF1Update' | Select-Object -First 1
+	$address = $null
+	if ($response.code -ne 200 -or ![uri]::TryCreate([string]$node.value, [UriKind]::Absolute, [ref]$address) -or
+		$address.Scheme -notin 'http','https' -or !$address.Host -or $address.UserInfo -or $address.Query -or $address.Fragment) {
+		throw '测试站点 serverlist 未返回有效的 WarrenqF1Update 升级基础地址。'
+	}
+	$base = $address.AbsoluteUri.TrimEnd('/')
+	if ($base.Split('/')[-1] -match '^(win|linux|osx)-(x64|arm64)$') { throw '测试升级基础地址不能包含平台和架构后缀。' }
+	$production = [uri](Resolve-DesktopOssHost -RuntimeIdentifier $Runtime)
+	$target = [uri]($base + '/' + $Runtime)
+	if ($target.AbsoluteUri -eq $production.AbsoluteUri) { throw '测试升级地址与正式版相同，已停止生成升级包。' }
+	return $target.AbsoluteUri
 }
 
 function Assert-DesktopBuildInputs {
