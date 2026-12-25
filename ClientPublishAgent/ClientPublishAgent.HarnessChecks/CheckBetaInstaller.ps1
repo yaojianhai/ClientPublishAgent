@@ -1,4 +1,4 @@
-﻿param([string]$BetaIcon)
+﻿param([string]$BetaIcon, [switch]$ExerciseInstaller)
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw '请在装有 NSIS 的 Windows 上运行。' }
 $scripts = Join-Path (Split-Path $PSScriptRoot) 'ClientPublishAgent/Scripts/Desktop'
@@ -6,6 +6,14 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ('beta-installer-' + [guid]::NewGui
 $win = Join-Path $root 'win-package'
 $stable = Join-Path $root 'WarrenqF1/win-x64'
 $beta = Join-Path $root 'WarrenqF1-Beta/win-x64'
+function Invoke-InstallerProbe([string]$File, [string]$Arguments = '', [switch]$ExpectFailure) {
+	$options = @{ FilePath=$File; PassThru=$true; WindowStyle='Hidden' }
+	if ($Arguments) { $options.ArgumentList = $Arguments }
+	$process = Start-Process @options
+	if (!$process.WaitForExit(20000)) { $process.Kill(); throw "测试安装程序未退出：$File" }
+	if (($process.ExitCode -ne 0) -ne $ExpectFailure.IsPresent) { throw "测试安装程序退出码异常：$($process.ExitCode)" }
+}
+
 try {
 	[void][IO.Directory]::CreateDirectory($win)
 	Copy-Item -LiteralPath "$scripts/publish-root-config.ps1" -Destination $root
@@ -44,6 +52,51 @@ Set-Content -LiteralPath "$stage/update-settings.json" -Value '{"Enabled":true,"
 	& $entry @options -PackageType installer
 	$exe = Get-Item -LiteralPath "$beta/output/setup/1.0.1-beta.exe"
 	if ($exe.VersionInfo.ProductName -cne 'Warrenq F1 beta') { throw '安装包名称错误。' }
+	$template = Get-Content -LiteralPath "$win/Beta.nsi" -Raw
+	if ($template -notmatch '(?s)MUI_PAGE_LICENSE.*!insertmacro MUI_PAGE_DIRECTORY\b.*MUI_PAGE_INSTFILES' -or
+		$template -match 'StrCpy\s+\$INSTDIR\s+') { throw '测试版缺少目录选择页或会覆盖所选目录。' }
+	if ($ExerciseInstaller) {
+		# 仅在临时副本中重定向快捷方式、注册表和默认目录，自动操作真实 NSIS 向导。
+		$key = 'Software\' + (Split-Path $root -Leaf)
+		$dest = "$root\安装 目录\WarrenqF1Beta"
+		[void][IO.Directory]::CreateDirectory($dest)
+		$probe = $template.Replace('$LOCALAPPDATA\Programs\GILDATA', "$root\default").Replace(
+			'Software\Microsoft\Windows\CurrentVersion\Uninstall\GILDATAWarrenqF1Beta', $key).Replace(
+			'$DESKTOP', $root).Replace('$SMPROGRAMS', $root)
+		if (!$probe.Contains($key) -or $probe -match '\$(LOCALAPPDATA|DESKTOP|SMPROGRAMS)') { throw '安装测试未隔离。' }
+		$probe = $probe.Replace('!insertmacro MUI_PAGE_LICENSE', "!define MUI_PAGE_CUSTOMFUNCTION_SHOW NextPage`n!insertmacro MUI_PAGE_LICENSE").Replace(
+			'!insertmacro MUI_PAGE_DIRECTORY', "!define MUI_PAGE_CUSTOMFUNCTION_SHOW SelectDirectory`n!insertmacro MUI_PAGE_DIRECTORY").Replace(
+			'!insertmacro MUI_PAGE_FINISH', 'AutoCloseWindow true')
+		$probe += @'
+
+Function NextPage
+    System::Call 'user32::PostMessageW(p $HWNDPARENT, i 0x408, p 1, p 0)'
+FunctionEnd
+Function SelectDirectory
+    StrCmp $mui.DirectoryPage.BrowseButton 0 0 +2
+    Quit
+    SendMessage $mui.DirectoryPage.Directory ${WM_SETTEXT} 0 "STR:__DEST__"
+    Call NextPage
+FunctionEnd
+'@.Replace('__DEST__', $dest)
+		try {
+			Set-Content -LiteralPath "$win/Beta.nsi" -Value $probe -Encoding utf8BOM
+			. "$win/release-windows.ps1"
+			New-WindowsInstaller "$beta\StagingRelease" '1.0.1' "$root\probe.exe" -Beta
+			Invoke-InstallerProbe "$root\probe.exe"
+			if ((Get-ItemPropertyValue "HKCU:\$key" InstallLocation) -ne $dest -or
+				!(Test-Path "$dest\WarrenqF1.Desktop.exe")) { throw '未安装到向导中输入的中文目录。' }
+			Invoke-InstallerProbe "$root\probe.exe" '/S'
+			if (Test-Path "$root\default") { throw '重装时未沿用所选目录。' }
+			Invoke-InstallerProbe "$root\probe.exe" "/S /D=$([IO.Path]::GetFullPath($stable))" -ExpectFailure
+			Invoke-InstallerProbe "$dest\uninst.exe" "/S _?=$dest"
+			if ((Test-Path "$dest\WarrenqF1.Desktop.exe") -or (Test-Path "HKCU:\$key")) { throw '卸载未清理所选目录或注册信息。' }
+			Write-Host '测试版目录选择、重装、拒绝覆盖正式目录、卸载检查通过。'
+		} finally {
+			Set-Content -LiteralPath "$win/Beta.nsi" -Value $template -Encoding utf8BOM
+			if (Test-Path "HKCU:\$key") { Remove-Item -LiteralPath "HKCU:\$key" -Force }
+		}
+	}
 	if ((Test-Path "$beta/OldRelease") -or (Test-Path "$beta/OutputPatchPackage/oss_config.json")) { throw 'beta 创建了升级基线或清单。' }
 	$options.NextVersion = '1.0.2'
 	$options.RootDirectory = $beta
