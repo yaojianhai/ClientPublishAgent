@@ -9,6 +9,8 @@ namespace ClientPublishAgent.Services;
 
 public static class PackagingVersionReader
 {
+	internal static readonly (string CurrentVersion, string NextVersion) InitialVersions = ("1.0.0", "1.0.0");
+
 	private static readonly Regex PatchFileNamePattern = new(
 		@"^(?:(?<patch>patch)|app)_v(?<from>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))_to_v(?<to>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))\.(?(patch)zip|dmg)$",
 		RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -18,6 +20,30 @@ public static class PackagingVersionReader
 		var versions = GetLatestPatchVersions(outputRoot) ?? (beta ? GetBetaVersions(outputRoot) : null);
 		hasHistory = versions.HasValue;
 		return versions ?? ("1.0.0", "1.0.1");
+	}
+
+	internal static (string CurrentVersion, string NextVersion) GetManualVersions(string root, string runtime, bool beta)
+	{
+		if (GetLatestPatchVersions(root) is { } versions) return versions;
+
+		// 首次发布可能只有安装包。复用产物路径规则，避免跨渠道或架构读取。
+		var template = DesktopReleasePlan.InstallerRelativePath(runtime, "*", beta);
+		var directory = Path.Combine(root, Path.GetDirectoryName(template)!);
+		if (!Directory.Exists(directory)) return InitialVersions;
+
+		var pattern = Path.GetFileName(template);
+		var start = pattern.IndexOf('*');
+		var suffixLength = pattern.Length - start - 1;
+		Version? latest = null;
+		foreach (var file in new DirectoryInfo(directory).EnumerateFiles(pattern))
+		{
+			if (file.Length == 0 || file.Name.Length <= start + suffixLength) continue;
+			var text = file.Name[start..^suffixLength];
+			if (Version.TryParse(text, out var version) && version.Build >= 0 && version.Revision < 0 &&
+				version.ToString() == text && version > latest)
+				latest = version;
+		}
+		return latest is null ? InitialVersions : (latest.ToString(), IncrementVersion(latest.ToString()));
 	}
 
 	public static string? ReadBaseline(string root)

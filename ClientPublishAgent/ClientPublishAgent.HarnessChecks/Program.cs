@@ -939,6 +939,8 @@ finally
                 var viewModel = new MainViewModel();
                 try
                 {
+                    Check(viewModel.Arm64.CurrentVersion == "1.0.0" && viewModel.Arm64.NextVersion == "1.0.0",
+                        "arm64 without history uses the initial version pair independently of x64");
                     viewModel.SelectedArchitecture = "x64";
                     Check(viewModel.CurrentVersion == current && viewModel.NextVersion == next, description);
                 }
@@ -954,10 +956,31 @@ finally
             await CheckVersionsAsync("1.0.0", "1.0.0", "manual packaging defaults when patch directory is empty");
             await File.WriteAllTextAsync(Path.Combine(patchDirectory, "unrecognized.zip"), "");
             await CheckVersionsAsync("1.0.0", "1.0.0", "manual packaging defaults when no filename contains a version");
+            var stableRoot = Directory.GetParent(patchDirectory)!.FullName;
+            var output = Directory.CreateDirectory(Path.Combine(stableRoot, "output")).FullName;
+            string Installer(string version) => TaskCatalog.Host switch
+            {
+                NativeHost.Windows => Path.Combine(Directory.CreateDirectory(Path.Combine(output, "setup")).FullName, version + ".exe"),
+                NativeHost.MacOS => Path.Combine(output, $"WarrenqF1-{version}-osx-x64.dmg"),
+                _ => Path.Combine(output, $"warrenqf1_{version}_amd64.deb")
+            };
+            Directory.CreateDirectory(Path.Combine(stableRoot, "back_1.0.0"));
+            await File.WriteAllTextAsync(Installer("1.0.0"), "");
+            await File.WriteAllTextAsync(Installer("9.9.9-beta"), "wrong channel");
+            if (TaskCatalog.Host == NativeHost.MacOS)
+            {
+                await File.WriteAllTextAsync(Path.Combine(output, "WarrenqF1-beta-9.9.9-osx-x64.dmg"), "beta");
+                await File.WriteAllTextAsync(Path.Combine(output, "WarrenqF1-9.9.9-osx-arm64.dmg"), "other architecture");
+            }
+            await CheckVersionsAsync("1.0.0", "1.0.0", "backups, empty and unrelated installers do not advance versions");
+            await File.WriteAllTextAsync(Installer("1.0.0"), "first installer");
+            await CheckVersionsAsync("1.0.0", "1.0.1", "first installer advances the next version without a patch");
+            await File.WriteAllTextAsync(Installer("1.0.10"), "newer installer");
+            await File.WriteAllTextAsync(Installer("1.0.9"), "older installer");
+            await CheckVersionsAsync("1.0.10", "1.0.11", "installer versions are compared numerically");
             await File.WriteAllTextAsync(Path.Combine(patchDirectory, TaskCatalog.Host == NativeHost.MacOS
                 ? "app_v1.0.98_to_v1.0.99.dmg" : "patch_v1.0.98_to_v1.0.99.zip"), "");
             await CheckVersionsAsync("1.0.99", "1.1.0", "manual packaging preserves historical version reading and carry");
-            var stableRoot = Directory.GetParent(patchDirectory)!.FullName;
             var betaRoot = TaskCatalog.GetBetaRoot(stableRoot, runtime);
             var betaPatches = Directory.CreateDirectory(Path.Combine(betaRoot, "OutputPatchPackage")).FullName;
             await File.WriteAllTextAsync(Path.Combine(betaPatches, $".{runtime}.upload.json"), """{"Beta":true}""");
@@ -965,6 +988,8 @@ finally
             try
             {
                 restarted.X64.Selected = false;
+                Check(restarted.X64.CurrentVersion == "1.0.0" && restarted.X64.NextVersion == "1.0.0",
+                    "beta without history uses the initial version pair");
                 Check(restarted.IsBeta && restarted.X64.OutputPath == betaRoot && restarted.X64.UploadPending &&
                     restarted.X64.ShowProgress && restarted.X64.PendingAction == "补传升级包", "startup reveals beta upload without architecture selection");
                 restarted.IsBeta = false;

@@ -63,16 +63,21 @@ public sealed record DesktopReleasePlan(PluginCommand Command, string Runtime, s
             yield return (IsMacOS ? "全量 DMG" : "差分包", Path.Combine(Patches, IsMacOS
                 ? $"app_v{Current}_to_v{Next}.dmg" : $"patch_v{Current}_to_v{Next}.zip"));
         if (Type == "upgrade") yield break;
-        var suffix = Command.Beta ? "-beta" : "";
-        var file = Runtime switch
+        yield return ("安装包", Path.Combine(Root, InstallerRelativePath(Runtime, Next, Command.Beta)));
+    }
+
+    internal static string InstallerRelativePath(string runtime, string version, bool beta)
+    {
+        var suffix = beta ? "-beta" : "";
+        var file = runtime switch
         {
-            "win-x64" or "win-arm64" => Path.Combine("setup", Next + suffix + ".exe"),
-            "osx-x64" or "osx-arm64" => $"WarrenqF1{suffix}-{Next}-{Runtime}.dmg",
-            "linux-x64" => $"warrenqf1{suffix}_{Next}_amd64.deb",
-            "linux-arm64" => $"warrenqf1{suffix}_{Next}_arm64.deb",
-            _ => throw new NotSupportedException(Runtime)
+            "win-x64" or "win-arm64" => Path.Combine("setup", version + suffix + ".exe"),
+            "osx-x64" or "osx-arm64" => $"WarrenqF1{suffix}-{version}-{runtime}.dmg",
+            "linux-x64" => $"warrenqf1{suffix}_{version}_amd64.deb",
+            "linux-arm64" => $"warrenqf1{suffix}_{version}_arm64.deb",
+            _ => throw new NotSupportedException(runtime)
         };
-        yield return ("安装包", Path.Combine(Root, "output", file));
+        return Path.Combine("output", file);
     }
 
     public string Verify(IProgress<string> log)

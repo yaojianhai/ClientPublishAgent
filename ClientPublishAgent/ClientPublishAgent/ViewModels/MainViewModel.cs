@@ -41,8 +41,8 @@ public partial class ManualPackageTarget(string architecture) : ViewModelBase
     [ObservableProperty] public partial string OutputPath { get; set; } = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(ShowProgress))] public partial bool Selected { get; set; }
     public bool ShowProgress => Selected || HasPendingTask;
-    [ObservableProperty] public partial string CurrentVersion { get; set; } = "1.0.0";
-    [ObservableProperty] public partial string NextVersion { get; set; } = "1.0.0";
+    [ObservableProperty] public partial string CurrentVersion { get; set; } = PackagingVersionReader.InitialVersions.CurrentVersion;
+    [ObservableProperty] public partial string NextVersion { get; set; } = PackagingVersionReader.InitialVersions.NextVersion;
 }
 
 public partial class MainViewModel : ViewModelBase
@@ -218,15 +218,12 @@ public partial class MainViewModel : ViewModelBase
                 else if (DesktopReleasePlan.UploadPending(alternate, runtime)) other.Add(target.Architecture + " 补传升级包");
                 target.OutputPath = root;
                 target.RefreshPending(runtime);
-                var versions = PackagingVersionReader.GetLatestPatchVersions(root)
-                    ?? (IsBeta ? PackagingVersionReader.GetBetaVersions(root) : null);
-                target.CurrentVersion = versions?.CurrentVersion ?? "1.0.0";
-                target.NextVersion = versions?.NextVersion ?? "1.0.0";
+                (target.CurrentVersion, target.NextVersion) = PackagingVersionReader.GetManualVersions(root, runtime, IsBeta);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or
                 InvalidDataException or ArgumentException or NotSupportedException)
             {
-                target.CurrentVersion = target.NextVersion = "1.0.0";
+                (target.CurrentVersion, target.NextVersion) = PackagingVersionReader.InitialVersions;
                 Status = $"{target.Architecture} 自动读取版本失败：{ex.Message}";
             }
         }
@@ -369,7 +366,7 @@ public partial class MainViewModel : ViewModelBase
             _runLog!.SaveVerified(target.Architecture);
             target.Stage = $"{plan.Next} · {details} · {_watch.Elapsed:mm\\:ss}";
             target.Failed = false;
-            if (plan.Type != "installer" && (plan.Current != plan.Next || !plan.IsMacOS))
+            if (plan.Type != "installer" || plan.Current == plan.Next)
             {
                 target.CurrentVersion = plan.Next;
                 try { target.NextVersion = PackagingVersionReader.IncrementVersion(plan.Next); }
