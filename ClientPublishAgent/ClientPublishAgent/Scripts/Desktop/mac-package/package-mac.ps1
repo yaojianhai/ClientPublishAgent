@@ -25,6 +25,7 @@ param(
 $ErrorActionPreference = "Stop"
 . (Join-Path (Split-Path -Parent $PSScriptRoot) "publish-root-config.ps1")
 . (Join-Path $PSScriptRoot "mac-office-resources.ps1")
+. (Join-Path $PSScriptRoot "mac-finder-layout.ps1")
 . (Join-Path $PSScriptRoot "mac-dmg-notary-resume.ps1")
 
 function Test-RequiredCommand {
@@ -354,7 +355,7 @@ if ($ResumeDmgNotarization) {
 if ($RetryDmgSubmission) { throw '-RetryDmgSubmission 只能与 -ResumeDmgNotarization 一起使用。' }
 
 Assert-MacDistributionSettings $SigningIdentity $NotaryKeychainProfile
-foreach ($command in "uname", "chmod", "hdiutil", "lipo", "xattr", "ln", "SetFile", "ditto", "xcrun", "codesign", "file") {
+foreach ($command in "uname", "chmod", "hdiutil", "lipo", "xattr", "ln", "SetFile", "ditto", "xcrun", "codesign", "file", "tiffutil") {
 	Test-RequiredCommand -Name $command
 }
 
@@ -373,6 +374,8 @@ $RootDirectory = if ([string]::IsNullOrWhiteSpace($RootDirectory)) { Resolve-Des
 
 $finderLayout = Join-Path $PSScriptRoot "finder-layout.dsstore"
 $finderBackground = Join-Path $PSScriptRoot "finder-background.png"
+$finderBackgroundRetina = Join-Path $PSScriptRoot "finder-background@2x.png"
+$backgroundName = ".background.tiff"
 $finderLayoutSource = Join-Path $PSScriptRoot "set-finder-background.c"
 
 $usingDefaultPublishDirectory = [string]::IsNullOrWhiteSpace($PublishDirectory)
@@ -397,12 +400,14 @@ if (-not (Test-Path -LiteralPath $iconFile -PathType Leaf)) {
 	throw "未找到 macOS 应用图标：$iconFile"
 }
 
-foreach ($asset in @($finderLayout, $finderBackground, $finderLayoutSource)) {
+foreach ($asset in @($finderLayout, $finderBackground, $finderBackgroundRetina, $finderLayoutSource)) {
 	if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) {
 		throw "未找到 DMG 安装窗口资源：$asset"
 	}
 }
 
+Assert-FinderBackground $finderBackground 1
+Assert-FinderBackground $finderBackgroundRetina 2
 $mainExecutableName = "WarrenqF1.Desktop"
 $applicationName = "Warrenq F1"
 $dmgPrefix = "WarrenqF1"
@@ -452,6 +457,14 @@ $dmgAttached = $false
 try {
 	New-Item -ItemType Directory -Path $macOsDirectory, $resourcesDirectory, $dmgContentsDirectory -Force | Out-Null
 	$finderLayoutTool = Join-Path $stagingDirectory "set-finder-background"
+	$bundleLayout = Join-Path $stagingDirectory "bundle-layout.dsstore"
+	New-MacFinderLayout -Template $finderLayout -BundleName ([IO.Path]::GetFileName($appBundle)) -Destination $bundleLayout
+	# 两档背景共用同一逻辑尺寸，Finder 可按显示器像素密度选择。
+	$backgroundPath = Join-Path $dmgContentsDirectory $backgroundName
+	Invoke-NativeCommand -Name "tiffutil" -Arguments @("-cathidpicheck", $finderBackground, $finderBackgroundRetina, "-out", $backgroundPath)
+	if (!(Test-Path -LiteralPath $backgroundPath -PathType Leaf) -or (Get-Item -LiteralPath $backgroundPath -Force).Length -eq 0) {
+		throw "未生成 DMG 高清背景：$backgroundPath"
+	}
 	Invoke-NativeCommand -Name "xcrun" -Arguments @("clang", "-Wno-deprecated-declarations", $finderLayoutSource, "-framework", "CoreServices", "-framework", "CoreFoundation", "-o", $finderLayoutTool)
 	Get-ChildItem -LiteralPath $PublishDirectory -Force |
 		Copy-Item -Destination $macOsDirectory -Recurse -Force
@@ -562,7 +575,6 @@ try {
 	Invoke-NativeCommand -Name "ditto" -Arguments @($appBundle, (Join-Path $dmgContentsDirectory "$applicationName.app"))
 	Invoke-NativeCommand -Name "ln" -Arguments @("-s", "/Applications", (Join-Path $dmgContentsDirectory "Applications"))
 	Copy-Item -LiteralPath $iconFile -Destination (Join-Path $dmgContentsDirectory ".VolumeIcon.icns") -Force
-	Copy-Item -LiteralPath $finderBackground -Destination (Join-Path $dmgContentsDirectory ".background.png")
 
 	Write-Host '[阶段] 创建 DMG'
 	Invoke-NativeCommand -Name "hdiutil" -Arguments @("create", "-volname", "安装 $applicationName", "-srcfolder", $dmgContentsDirectory, "-ov", "-format", "UDRW", $writableDmgFile)
@@ -571,7 +583,7 @@ try {
 		Invoke-NativeCommand -Name "hdiutil" -Arguments @("attach", "-nobrowse", "-noverify", "-noautoopen", "-readwrite", "-mountpoint", $mountPoint, $writableDmgFile)
 		$dmgAttached = $true
 		# 写入背景与预设图标布局，无需启动 Finder 或申请自动化权限。
-		Invoke-NativeCommand -Name $finderLayoutTool -Arguments @($finderLayout, (Join-Path $mountPoint ".background.png"), (Join-Path $mountPoint ".DS_Store"))
+		Invoke-NativeCommand -Name $finderLayoutTool -Arguments @($bundleLayout, (Join-Path $mountPoint $backgroundName), (Join-Path $mountPoint ".DS_Store"))
 		$volumeIcon = Join-Path $mountPoint ".VolumeIcon.icns"
 		Invoke-NativeCommand -Name "SetFile" -Arguments @("-a", "C", $mountPoint)
 		Invoke-NativeCommand -Name "SetFile" -Arguments @("-a", "V", $volumeIcon)
