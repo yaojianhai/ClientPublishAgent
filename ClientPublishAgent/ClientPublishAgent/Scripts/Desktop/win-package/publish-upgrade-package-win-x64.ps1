@@ -27,6 +27,7 @@ $upgradeScript = Join-Path $PSScriptRoot "upgrade-win-x64.ps1"
 . (Join-Path $PSScriptRoot "release-windows.ps1")
 if (-not $RootDirectory) { $RootDirectory = Get-WindowsPublishRootDirectory -RuntimeIdentifier $RuntimeIdentifier }
 . (Join-Path (Split-Path $PSScriptRoot) 'publish-root-config.ps1')
+$OssHost = Confirm-DesktopOssHost $SourceDirectory $RuntimeIdentifier $OssHost $ArtifactEnvironment
 if ($Beta) { $RootDirectory = Get-BetaPublishRoot $RootDirectory $RuntimeIdentifier }
 Assert-DesktopPublishRoot $RootDirectory $RuntimeIdentifier -Beta:$Beta
 $stagingDirectory = Join-Path $RootDirectory "StagingRelease"
@@ -58,7 +59,7 @@ try {
 	} else { Write-Host '源码、依赖及暂存文件校验一致，跳过重新编译。' }
 	try {
 		$upload = $null
-		& $upgradeScript -CurrentVersion $CurrentVersion -NextVersion $NextVersion -RuntimeIdentifier $RuntimeIdentifier -RootDirectory $RootDirectory -PackageType $PackageType -OssHost $OssHost -DeferredUpload ([ref]$upload) -Beta:$Beta -SourceDirectory $SourceDirectory
+		& $upgradeScript -CurrentVersion $CurrentVersion -NextVersion $NextVersion -RuntimeIdentifier $RuntimeIdentifier -RootDirectory $RootDirectory -PackageType $PackageType -OssHost $OssHost -ArtifactEnvironment $ArtifactEnvironment -DeferredUpload ([ref]$upload) -Beta:$Beta -SourceDirectory $SourceDirectory
 	} catch {
 		$failure = $_
 		try { Save-WindowsRetry $checkpoint $options $SourceDirectory $stagingDirectory $ArtifactEnvironment }

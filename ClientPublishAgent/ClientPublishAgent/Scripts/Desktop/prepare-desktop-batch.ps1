@@ -12,6 +12,9 @@ if ([Console]::IsOutputRedirected -and [Environment]::OSVersion.Platform -eq [Pl
 	$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 }
 . (Join-Path $PSScriptRoot 'publish-root-config.ps1')
+# 两个架构共用同一个基础地址，先在拉取源码和下载依赖前校验。
+$platform = if ($IsWindows) { 'win' } elseif ($IsMacOS) { 'osx' } else { 'linux' }
+[void](Confirm-DesktopOssHost $SourceDirectory "$platform-x64" '' $ArtifactEnvironment)
 . (Join-Path $PSScriptRoot 'publish-openclaw.ps1')
 Sync-DesktopSource -SourceDirectory $SourceDirectory
 

@@ -14,6 +14,8 @@ try {
 		Copy-Item -LiteralPath (Join-Path $scripts "mac-package/$name") -Destination $mac
 	}
 	. (Join-Path $test 'publish-openclaw.ps1')
+	# 此用例隔离站点请求，真实入口校验由 CheckDesktopOssHost 覆盖。
+	Add-Content -LiteralPath (Join-Path $test 'publish-root-config.ps1') -Value 'function Confirm-DesktopOssHost($src,$rid,$address,$mode) { Resolve-DesktopOssHost $rid $address $mode }'
 	function uname { $global:LASTEXITCODE=0; 'arm64' }
 	function Initialize-MacBinaryDeltaTool { return }
 	Set-Content (Join-Path $mac 'publish-mac.ps1') "throw 'Retry must not publish again'"

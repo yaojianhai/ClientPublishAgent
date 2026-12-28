@@ -11,6 +11,8 @@ try {
 	$env:REFRESH_FIXTURE_OUTPUT = $output
 	Set-Content -LiteralPath (Join-Path $desktop 'backup-staging-release.ps1') -Value 'function Backup-StagingRelease { param($StagingDirectory, $Version) }'
 	Copy-Item -LiteralPath (Join-Path $scripts 'publish-root-config.ps1') -Destination $desktop
+	# 此用例隔离站点请求，真实入口校验由 CheckDesktopOssHost 覆盖。
+	Add-Content -LiteralPath (Join-Path $desktop 'publish-root-config.ps1') -Value 'function Confirm-DesktopOssHost($src,$rid,$address,$mode) { Resolve-DesktopOssHost $rid $address $mode }'
 	Set-Content -LiteralPath (Join-Path $win 'publish-config.ps1') -Value 'function Get-WindowsPublishRootDirectory { return $env:REFRESH_FIXTURE_OUTPUT }'
 	Set-Content -LiteralPath (Join-Path $win 'release-windows.ps1') -Value 'function Assert-WindowsRelease {}'
 	$fakePublish = 'param($RuntimeIdentifier, $RootDirectory, $SourceDirectory, $PublishAot, $RefreshOpenClaw, $RefreshNodeModules, $ArtifactEnvironment) Set-Content -LiteralPath (Join-Path $env:REFRESH_FIXTURE_OUTPUT "arguments.txt") -Value "$RefreshOpenClaw,$RefreshNodeModules,$ArtifactEnvironment"; $global:LASTEXITCODE = 0'

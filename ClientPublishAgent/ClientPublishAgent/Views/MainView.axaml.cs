@@ -57,7 +57,7 @@ public partial class MainView : UserControl
         var action = (sender as Button)?.Tag as string;
         var upload = action switch { "upload-X64" => viewModel.X64, "upload-Arm64" => viewModel.Arm64, _ => null };
         if (action == "retry") viewModel.SelectFailed();
-        if (!viewModel.HasSelection) return;
+        if (upload is null && !viewModel.HasSelection) return;
         var resume = action == "notary" || (action == "retry" && OperatingSystem.IsWindows() && !viewModel.IsBatch);
         if (viewModel.IsMacOSSelected && upload is null)
         {

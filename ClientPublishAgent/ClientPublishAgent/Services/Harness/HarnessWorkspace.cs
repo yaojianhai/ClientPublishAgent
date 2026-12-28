@@ -876,10 +876,6 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
         ExecuteGenericAsync("publish_latest_desktop_packages", new Dictionary<string, object?>
         { ["nextVersion"] = nextVersion ?? "", ["architecture"] = architecture ?? "", ["downloadOpenClaw"] = downloadOpenClaw, ["downloadNodeModules"] = downloadNodeModules }, cancellationToken);
 
-    private static string ResolveAgentOssHost(string task, string runtimeIdentifier, string ossHost) =>
-        task == "marketserver" ? ossHost : TaskCatalog.GetDesktopOssHost(
-            Path.Combine(AppContext.BaseDirectory, "Scripts", "Desktop"), runtimeIdentifier, ossHost);
-
     private static DesktopPackagingOptions DefaultDesktopPackagingOptions()
     {
         var architecture = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "x64";
@@ -1067,13 +1063,14 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
             if (!profile.Packaging) throw new UnauthorizedAccessException("Task plugins disabled.");
             var request = name == "publish_latest_desktop_packages" ? LatestDesktopRequest(doc.RootElement) :
                 new PluginRequest(Get("task"), Get("task") == "marketserver" ? profile.MarketServerRoot : profile.ScriptsDirectory,
-                    Get("runtimeIdentifier"), Get("currentVersion"), Get("nextVersion"), ResolveAgentOssHost(Get("task"), Get("runtimeIdentifier"), Get("ossHost")), PackagingPathProvider.SourceDirectory);
+                    Get("runtimeIdentifier"), Get("currentVersion"), Get("nextVersion"), Get("ossHost"), PackagingPathProvider.SourceDirectory,
+                        UseProductionArtifacts: Get("task") != "marketserver" && _desktopPackagingOptionsProvider().UseProductionArtifacts);
             if (name == "run_task_plugin") request = WithMacSigning(request);
             Validate("upgrade", request.CurrentVersion, request.NextVersion, request.OssHost);
             if (string.IsNullOrWhiteSpace(request.SourceDirectory) || !Directory.Exists(request.SourceDirectory))
                     throw new InvalidOperationException("请先在“打包目录配置”中设置有效的 src 目录。");
             var command = TaskCatalog.Get(request.Task).Prepare(request);
-            var effectiveOssHost = request.Task == "marketserver" || request.Beta ? "" : TaskCatalog.GetDesktopOssHost(request.ScriptsRoot, request.RuntimeIdentifier, request.OssHost);
+            var effectiveOssHost = request.Task == "marketserver" ? "" : TaskCatalog.GetDesktopOssHost(request.ScriptsRoot, request.RuntimeIdentifier, request.OssHost, request.UseProductionArtifacts);
             WorkspaceBoundary.CheckNoLinks(command.Directory);
             var hashes = new List<string>
             {
@@ -1244,7 +1241,8 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
                         return $"Execution completed for {string.Join(", ", completed)}; inspect local logs/artifacts.";
                     }
                     var pluginRequest = new PluginRequest(Get("task"), Get("task") == "marketserver" ? _settings.Profile!.MarketServerRoot : _settings.Profile!.ScriptsDirectory,
-                        Get("runtimeIdentifier"), Get("currentVersion"), Get("nextVersion"), ResolveAgentOssHost(Get("task"), Get("runtimeIdentifier"), Get("ossHost")), PackagingPathProvider.SourceDirectory);
+                        Get("runtimeIdentifier"), Get("currentVersion"), Get("nextVersion"), Get("ossHost"), PackagingPathProvider.SourceDirectory,
+                        UseProductionArtifacts: Get("task") != "marketserver" && _desktopPackagingOptionsProvider().UseProductionArtifacts);
                     pluginRequest = WithMacSigning(pluginRequest);
                     var pluginOutput = new PackagingOutputTail(progress);
                     code = await RunApprovedPluginAsync(name, arguments, grant.Snapshot, pluginRequest, pluginOutput, ct, pluginOutput.Errors).ConfigureAwait(false);

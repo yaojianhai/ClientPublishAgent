@@ -7,7 +7,7 @@ macOS 正式分发
 mac_app_update.json 及可用的差分映像。发布流程将清单和本次更新文件归档成
 osx-架构-目标版本.zip，按渠道上传到对应平台和构建编号的目录。
 正式版 https://repo.gildata.com:443/artifactory/Release_local/WarrenqF1/Updates/osx-架构/yyyyMM.dd.NNN/
-测试版 https://repo.gildata.com:443/artifactory/Release_local/WarrenqF1-Beta/Updates/osx-架构/yyyyMM.dd.NNN/
+测试版 https://repo.gildata.com:443/artifactory/Release_local/WarrenqF1/Updates-Beta/osx-架构/yyyyMM.dd.NNN/
 上传失败时可在手工打包界面补传，保留原有签名和票据。
 
 Sparkle 差分升级

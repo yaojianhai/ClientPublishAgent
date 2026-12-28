@@ -257,9 +257,15 @@ finally
         var first = new WindowsPublishConfigStore(configPath);
         var stale = new WindowsPublishConfigStore(configPath);
         Check(first.OssHost == WindowsPublishConfigStore.DefaultOssHost, "legacy config defaults to public upgrade base");
-        first.SaveOssHost("  https://updates.example.test/new/path/  ");
+        Check(first.TestOssHost == WindowsPublishConfigStore.DefaultTestOssHost, "legacy config defaults to test address");
+        first.SaveOssHost("  https://updates.example.test/new/path/  ", " https://beta.example.test/feed/ ");
         stale.SaveLinuxRootDirectory("/new-linux");
         var reloaded = new WindowsPublishConfigStore(configPath);
+        Check(reloaded.TestOssHost == "https://beta.example.test/feed", "directory changes preserve beta address");
+        try { reloaded.SaveOssHost("https://same.test", "https://same.test/"); throw new Exception("accepted identical channels"); }
+        catch (ArgumentException) { }
+        try { reloaded.SaveOssHost("https://prod.test", "https://beta.test/win-x64"); throw new Exception("accepted beta runtime suffix"); }
+        catch (ArgumentException) { }
         Check(reloaded.OssHost == "https://updates.example.test/new/path" && reloaded.RootDirectory == "D:\\Publish\\win-x64" &&
             reloaded.LinuxRootDirectory == "/new-linux" && reloaded.MacOSRootDirectory == "/mac",
             "address persists and independently saving directories preserves existing settings");
@@ -271,8 +277,17 @@ finally
             File.WriteAllText(Path.Combine(scripts, "win-package", "publish-upgrade-package-win-x64.ps1"), "");
             var plugin = TaskCatalog.Get("windows-package").Prepare(new PluginRequest("windows-package", scripts, "win-x64", "1.0.0", "1.0.1", ""));
             var hostArgument = plugin.Arguments.ToList().IndexOf("-OssHost");
-            Check(hostArgument >= 0 && plugin.Arguments[hostArgument + 1] == "https://updates.example.test/new/path/win-x64",
+            Check(hostArgument >= 0 && plugin.Arguments[hostArgument + 1] == "https://beta.example.test/feed/win-x64",
                 "manual and agent desktop plugin passes the resolved address to the script");
+            foreach (var production in new[] { false, true })
+            foreach (var beta in new[] { false, true })
+            {
+                var args = TaskCatalog.Get("windows-package").Prepare(new PluginRequest("windows-package", scripts,
+                    "win-x64", "1.0.0", "1.0.1", "", UseProductionArtifacts: production, Beta: beta)).Arguments.ToList();
+                var expected = production ? "https://updates.example.test/new/path" : "https://beta.example.test/feed";
+                Check(args.Contains("-OssHost") && args[args.IndexOf("-OssHost") + 1] == expected + "/win-x64",
+                    $"production={production}, beta={beta} uses selected environment");
+            }
         }
         Check(TaskCatalog.GetDesktopOssHost(scripts, "linux-x64", "http://override.test/custom") == "http://override.test/custom",
             "explicit plugin address is not modified");
@@ -420,7 +435,7 @@ finally
                                 "manual beta switch changes both output paths and the open-directory target");
                             environment.SetCurrentValue(CheckBox.IsCheckedProperty, true);
                             Check(manualModel.X64.OutputPath == betaRoot &&
-                                manualModel.UploadHint.StartsWith("Release_local/WarrenqF1-Beta/Updates/win-x64/yyyyMM.dd.NNN/", StringComparison.Ordinal),
+                                manualModel.UploadHint.StartsWith("Release_local/WarrenqF1/Updates-Beta/win-x64/yyyyMM.dd.NNN/", StringComparison.Ordinal),
                                 "dependency selection must not change the release channel");
                             betaRelease.SetCurrentValue(CheckBox.IsCheckedProperty, false);
                             Check(manualModel.X64.OutputPath == stable && manualModel.UseProductionArtifacts &&
@@ -941,6 +956,31 @@ finally
             await File.WriteAllTextAsync(Path.Combine(patchDirectory, TaskCatalog.Host == NativeHost.MacOS
                 ? "app_v1.0.98_to_v1.0.99.dmg" : "patch_v1.0.98_to_v1.0.99.zip"), "");
             await CheckVersionsAsync("1.0.99", "1.1.0", "manual packaging preserves historical version reading and carry");
+            var stableRoot = Directory.GetParent(patchDirectory)!.FullName;
+            var betaRoot = TaskCatalog.GetBetaRoot(stableRoot, runtime);
+            var betaPatches = Directory.CreateDirectory(Path.Combine(betaRoot, "OutputPatchPackage")).FullName;
+            await File.WriteAllTextAsync(Path.Combine(betaPatches, $".{runtime}.upload.json"), """{"Beta":true}""");
+            var restarted = new MainViewModel();
+            try
+            {
+                restarted.X64.Selected = false;
+                Check(restarted.IsBeta && restarted.X64.OutputPath == betaRoot && restarted.X64.UploadPending &&
+                    restarted.X64.ShowProgress && restarted.X64.PendingAction == "补传升级包", "startup reveals beta upload without architecture selection");
+                restarted.IsBeta = false;
+                Check(!restarted.X64.HasPendingTask && restarted.HasOtherPending, "stable shows beta reminder without mixing roots");
+                restarted.ShowOtherPendingCommand.Execute(null);
+                Check(restarted.IsBeta && restarted.X64.UploadPending, "reminder opens original channel");
+            }
+            finally { await restarted.CloseAsync(); }
+            await File.WriteAllTextAsync(Path.Combine(patchDirectory, $".{runtime}.installer.json"), "{}");
+            var both = new MainViewModel();
+            try
+            {
+                Check(!both.IsBeta && both.X64.InstallerPending && both.HasOtherPending, "both channels retain separate pending tasks");
+                both.ShowOtherPendingCommand.Execute(null);
+                Check(both.IsBeta && both.X64.UploadPending && both.HasOtherPending && !both.X64.InstallerPending, "beta retry does not use stable installer");
+            }
+            finally { await both.CloseAsync(); }
         }
         finally
         {
@@ -1022,7 +1062,7 @@ finally
         await File.WriteAllTextAsync(Path.Combine(scripts, "publish-upgrade-archive.ps1"), "", token);
         await File.WriteAllTextAsync(Path.Combine(scripts, "publish-root-config.ps1"), "", token);
         await File.WriteAllTextAsync(Path.Combine(scripts, "publish-openclaw.ps1"), "", token);
-        await File.WriteAllTextAsync(Path.Combine(win, "publish-config.json"), JsonSerializer.Serialize(new { RootDirectory = outputRoot, OssHost = "https://example.test/updates" }), token);
+        await File.WriteAllTextAsync(Path.Combine(win, "publish-config.json"), JsonSerializer.Serialize(new { RootDirectory = outputRoot, OssHost = "https://prod.test/updates", TestOssHost = "https://example.test/updates" }), token);
         var resultFile = Path.Combine(source, "executed.json");
         await File.WriteAllTextAsync(Path.Combine(win, "publish-upgrade-package-win-x64.ps1"),
             "param($CurrentVersion,$NextVersion,$SourceDirectory,$RuntimeIdentifier,$PackageType,$PublishAot,$OssHost,$RefreshOpenClaw,$RefreshNodeModules,$ArtifactEnvironment='Test',$RootDirectory,[switch]$Beta)\n" +
@@ -1064,8 +1104,8 @@ finally
         model.EnqueueTool("publish_latest_desktop_packages", new { });
         approval = (await workspace.SendAsync("发布测试版", cancellationToken: token)).Approvals.Single();
         Check(approval.Details.Contains(betaRoot) && approval.Details.Contains("当前版本：2.3.4") &&
-            approval.Details.Contains("https://repo.gildata.com:443/artifactory/Release_local/WarrenqF1-Beta/Updates/win-x64/yyyyMM.dd.NNN/") &&
-            !approval.Details.Contains("Release_local/WarrenqF1/") && !approval.Details.Contains("https://example.test/updates"),
+            approval.Details.Contains("https://repo.gildata.com:443/artifactory/Release_local/WarrenqF1/Updates-Beta/win-x64/yyyyMM.dd.NNN/") &&
+            !approval.Details.Contains("Release_local/WarrenqF1/Updates/") && approval.Details.Contains("https://example.test/updates/win-x64"),
             "agent uses the beta channel's folder, version and upload target");
         model.EnqueueText("done");
         await workspace.DecideAsync(approval.Id, true, cancellationToken: token);

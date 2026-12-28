@@ -23,11 +23,14 @@
             <TextBox Text="{Binding MacOSPublishRootDirectory}" PlaceholderText="例如 /Users/Shared/publish" />
             <Button Grid.Column="1" Content="保存 macOS 目录" Command="{Binding SaveMacOSPublishRootCommand}" MinWidth="120" />
         </Grid>
-        <TextBlock Grid.Row="9" Text="升级基础地址（自动追加平台和架构）:" TextWrapping="Wrap" />
-        <Grid Grid.Row="10" ColumnDefinitions="*,Auto" ColumnSpacing="8">
-            <TextBox Text="{Binding OssHost}" PlaceholderText="升级基础地址" />
-            <Button Grid.Column="1" Content="保存升级地址" Command="{Binding SaveOssHostCommand}" MinWidth="120" />
-        </Grid>
+        <StackPanel Grid.Row="9" Grid.RowSpan="2" Spacing="6">
+            <TextBlock Text="生产环境升级基础地址" />
+            <TextBox Text="{Binding OssHost}" PlaceholderText="https://cloud.gildata.com/gil/upgrade/WarrenQ/WarrenqF1" />
+            <TextBlock Text="测试环境升级基础地址" />
+            <TextBox Text="{Binding TestOssHost}" PlaceholderText="http://10.106.24.49/warrenqf1-updates" />
+            <TextBlock Text="勾选“使用生产环境”时使用生产地址，未勾选时使用测试地址。打包时自动追加平台和架构，例如 win-x64。" TextWrapping="Wrap" />
+            <Button Content="保存升级地址" Command="{Binding SaveOssHostCommand}" MinWidth="120" />
+        </StackPanel>
         <TextBlock Grid.Row="11" Text="{Binding Status}" TextWrapping="Wrap" />
     </Grid>
     </ScrollViewer>

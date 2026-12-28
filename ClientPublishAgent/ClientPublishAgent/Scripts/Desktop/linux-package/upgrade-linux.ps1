@@ -4,6 +4,7 @@
 	[string]$CurrentVersion,
 	[string]$NextVersion,
 	[string]$OssHost,
+	[ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Production',
 	[string]$RootDirectory,
 	[string]$SourceDirectory = $env:CLIENT_PUBLISH_SOURCE_DIRECTORY,
 	[bool]$BackupStagingRelease = $true,
@@ -18,7 +19,7 @@ $backupScript = Join-Path (Split-Path -Parent $PSScriptRoot) "backup-staging-rel
 . $backupScript
 . (Join-Path (Split-Path -Parent $PSScriptRoot) "publish-root-config.ps1")
 $RuntimeIdentifier = Get-LinuxRuntimeIdentifier -RuntimeIdentifier $RuntimeIdentifier
-if (!$Beta) { $OssHost = Resolve-DesktopOssHost -RuntimeIdentifier $RuntimeIdentifier -OssHost $OssHost }
+$OssHost = Resolve-DesktopOssHost -RuntimeIdentifier $RuntimeIdentifier -OssHost $OssHost -ArtifactEnvironment $ArtifactEnvironment
 $scriptsDirectory = Split-Path -Parent $PSScriptRoot
 $repoRoot = if ([string]::IsNullOrWhiteSpace($SourceDirectory)) { Split-Path -Parent $scriptsDirectory } else { Split-Path -Parent ([System.IO.Path]::GetFullPath($SourceDirectory)) }
 $RootDirectory = Resolve-DesktopPublishRootDirectory -RuntimeIdentifier $RuntimeIdentifier -RepositoryRoot $repoRoot -RootDirectory $RootDirectory
@@ -61,7 +62,6 @@ if ($oldReleaseHasContent) { $oldReleaseHasContent = @(Get-ChildItem -LiteralPat
 if ($shouldGenerateUpgradePackage -and $oldReleaseHasContent) {
 	if ($Beta) {
 		Assert-BetaSettings $oldDirectory
-		$OssHost = Resolve-BetaOssHost $SourceDirectory $RuntimeIdentifier
 	}
 	$oldManifestPath = Join-Path $oldDirectory "generalupdate.manifest.json"
 	if (Test-Path -LiteralPath $oldManifestPath -PathType Leaf) {

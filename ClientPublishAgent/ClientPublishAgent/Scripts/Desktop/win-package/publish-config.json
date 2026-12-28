@@ -2,5 +2,6 @@
   "RootDirectory": "D:\\Publish\\WarrenqF1\\win-x64",
   "LinuxRootDirectory": "",
   "MacOSRootDirectory": "",
-  "OssHost": "https://cloud.gildata.com/gil/upgrade/WarrenQ/WarrenqF1"
+  "OssHost": "https://cloud.gildata.com/gil/upgrade/WarrenQ/WarrenqF1",
+  "TestOssHost": "http://10.106.24.49/warrenqf1-updates"
 }

@@ -31,9 +31,10 @@ Add-Content (Join-Path $RootDirectory 'uploads') "$RuntimeIdentifier-$NextVersio
 	$config = Join-Path $configDirectory "publish-config.json"
 	'{"RootDirectory":"D:\\Publish\\win-x64"}' | Set-Content -LiteralPath $config -Encoding utf8
 	if ((Resolve-DesktopOssHost -RuntimeIdentifier win-x64) -cne "https://cloud.gildata.com/gil/upgrade/WarrenQ/WarrenqF1/win-x64") { throw "旧配置默认地址错误。" }
-	'{"OssHost":"https://updates.example.test/custom/"}' | Set-Content -LiteralPath $config -Encoding utf8
+	'{"OssHost":"https://updates.example.test/custom/","TestOssHost":"https://test.example.test/feed/"}' | Set-Content -LiteralPath $config -Encoding utf8
 	foreach ($runtime in @("win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64")) {
 		if ((Resolve-DesktopOssHost -RuntimeIdentifier $runtime) -cne "https://updates.example.test/custom/$runtime") { throw "运行时地址错误：$runtime" }
+		if ((Resolve-DesktopOssHost -RuntimeIdentifier $runtime -ArtifactEnvironment Test) -cne "https://test.example.test/feed/$runtime") { throw "测试地址错误：$runtime" }
 	}
 	if ((Resolve-DesktopOssHost -RuntimeIdentifier linux-x64 -OssHost "http://override.test/full") -cne "http://override.test/full") { throw "显式地址被修改。" }
 	foreach ($value in @('ftp://example.test/a', 'https://user:pass@example.test', 'https://example.test/a?token=x', 'https://example.test/linux-x64')) {
@@ -52,7 +53,21 @@ Add-Content (Join-Path $RootDirectory 'uploads') "$RuntimeIdentifier-$NextVersio
 			Copy-Item -LiteralPath (Join-Path $scripts "win-package/$name") -Destination $configDirectory
 		}
 		Copy-Item -LiteralPath (Join-Path $scripts "backup-staging-release.ps1") -Destination $root
-		'{"OssHost":"https://updates.example.test/custom"}' | Set-Content -LiteralPath $config -Encoding utf8
+		'{"OssHost":"https://updates.example.test/custom","TestOssHost":"https://test.example.test/feed"}' | Set-Content -LiteralPath $config -Encoding utf8
+		foreach ($environment in 'Test','Production') {
+			$betaRoot = Join-Path $root "$environment-Beta/win-x64"
+			foreach ($folder in 'OldRelease','StagingRelease') {
+				[void][IO.Directory]::CreateDirectory("$betaRoot/$folder")
+				Set-Content "$betaRoot/$folder/update-settings.json" '{"Channel":"beta","Enabled":true,"AutoInstall":true,"AppSecretKey":"fixture"}'
+				Set-Content "$betaRoot/$folder/sample.txt" $folder
+			}
+			Set-Content "$betaRoot/OldRelease/generalupdate.manifest.json" '{"channel":"beta","clientVersion":"1.0.0"}'
+			$plan = $null
+			& "$configDirectory/upgrade-win-x64.ps1" -Beta -ArtifactEnvironment $environment -CurrentVersion 1.0.0 -NextVersion 1.0.1 -RootDirectory $betaRoot -DeferredUpload ([ref]$plan)
+			$expected = if ($environment -eq 'Test') { 'https://test.example.test/feed' } else { 'https://updates.example.test/custom' }
+			$feed = Get-Content "$betaRoot/OutputPatchPackage/oss_config.json" -Raw
+			if (!$plan.Beta -or !$feed.Contains("$expected/win-x64/")) { throw "Beta 升级清单地址错误 $environment" }
+		}
 		$output = Join-Path $root "output"
 		$old = Join-Path $output "OldRelease"
 		$staging = Join-Path $output "StagingRelease"
@@ -60,15 +75,42 @@ Add-Content (Join-Path $RootDirectory 'uploads') "$RuntimeIdentifier-$NextVersio
 		Set-Content -LiteralPath (Join-Path $old 'generalupdate.manifest.json') -Value '{"clientVersion":"1.0.0"}'
 		Set-Content -LiteralPath (Join-Path $old "sample.txt") -Value "old"
 		Set-Content -LiteralPath (Join-Path $staging "sample.txt") -Value "new"
-		& (Join-Path $configDirectory "upgrade-win-x64.ps1") -CurrentVersion 1.0.0 -NextVersion 1.0.1 -RootDirectory $output -BackupStagingRelease $false
+		& (Join-Path $configDirectory "upgrade-win-x64.ps1") -ArtifactEnvironment Test -CurrentVersion 1.0.0 -NextVersion 1.0.1 -RootDirectory $output -BackupStagingRelease $false
 		$patch = Join-Path $output "OutputPatchPackage"
 		if (-not (Test-Path -LiteralPath (Join-Path $patch "patch_v1.0.0_to_v1.0.1.zip") -PathType Leaf)) { throw "未生成升级差分包。" }
 		$ossConfig = Get-Content -LiteralPath (Join-Path $patch "oss_config.json") -Raw
-		if (-not $ossConfig.Contains("https://updates.example.test/custom/win-x64")) { throw "升级配置未包含用户指定的地址：$ossConfig" }
+		if (-not $ossConfig.Contains("https://test.example.test/feed/win-x64")) { throw "升级配置未包含用户指定的地址：$ossConfig" }
 		Assert-OssHistory -Output $output -UpgradeScript (Join-Path $configDirectory "upgrade-win-x64.ps1") -Parameters @{}
 		Copy-Item -LiteralPath (Join-Path $scripts 'win-package/publish-upgrade-package-win-x64.ps1') -Destination $configDirectory
 		Set-Content -LiteralPath (Join-Path $configDirectory 'publish-win-x64.ps1') -Value 'param($RootDirectory) Set-Content (Join-Path $RootDirectory "StagingRelease/sample.txt") "next"'
-		& (Join-Path $configDirectory 'publish-upgrade-package-win-x64.ps1') -CurrentVersion 1.0.2 -NextVersion 1.0.3 -RootDirectory $output -PackageType upgrade
+		[void][IO.Directory]::CreateDirectory("$root/src/WarrenqF1/Configs")
+		Set-Content "$root/src/WarrenqF1/Configs/sites.json" '{"ServerGroups":[{"GroupKey":"Servers","Sites":[{"Name":"NGFT","Protocol":"https","Server":"prod.invalid","Port":443,"Url":"/serverlist"}]},{"GroupKey":"DebugServers","Sites":[{},{"Name":"NGFT-Test","Protocol":"https","Server":"test.invalid","Port":443,"Url":"/serverlist"}]}]}'
+		function Invoke-RestMethod {
+			param($Method,$Uri,$Body,$ContentType,$TimeoutSec,$ErrorAction)
+			$num = ($Body | ConvertFrom-Json).ServerNum
+			if ($Uri.Host -eq 'prod.invalid' -and $num -eq 'ServerList_Test0') { $url = 'https://updates.example.test/custom/' }
+			elseif ($Uri.Host -eq 'test.invalid' -and $num -eq 'ServerList_Test1') { $url = 'https://test.example.test/feed' }
+			else { throw '站点选择错误' }
+			$node = @{name='WarrenqF1Update';value=$url}
+			switch ($fault) {
+				'network' { throw 'network unavailable' }
+				'missing' { return @{code=200;data=@{serverlist=@()}} }
+				'duplicate' { return @{code=200;data=@{serverlist=@($node,$node)}} }
+				'invalid' { $node.value = 'file:///bad' }
+				'mismatch' { $node.value = 'https://test.example.test/Feed' }
+			}
+			return @{code=200;data=@{serverlist=@($node)}}
+		}
+		if ((Confirm-DesktopOssHost "$root/src" win-x64 '' Production) -cne 'https://updates.example.test/custom/win-x64') { throw '生产环境地址错误' }
+		$entry = Join-Path $configDirectory 'publish-upgrade-package-win-x64.ps1'
+		$options = @{SourceDirectory="$root/src";CurrentVersion='1.0.2';NextVersion='1.0.3';RootDirectory=$output;PackageType='upgrade'}
+		foreach ($fault in 'network','missing','duplicate','invalid','mismatch') {
+			try { & $entry @options; throw "未阻止错误 $fault" }
+			catch { if ($_.Exception.Message -notlike '*已停止发布*') { throw } }
+			if ((Get-Content "$staging/sample.txt") -eq 'next' -or (Test-Path "$output/back_1.0.3")) { throw '校验失败仍继续编译或发布' }
+		}
+		$fault = $null
+		& $entry @options
 		$requests = @(Get-Content (Join-Path $output 'uploads'))
 		if ($requests.Count -ne 3 -or $requests[-1] -cne 'win-x64-1.0.3.zip' -or !(Test-Path (Join-Path $output 'back_1.0.3'))) {
 			throw 'Combined Windows wrapper failed to upload after commit'
@@ -81,7 +123,7 @@ Add-Content (Join-Path $RootDirectory 'uploads') "$RuntimeIdentifier-$NextVersio
 			Copy-Item -LiteralPath (Join-Path $scripts "linux-package/$name") -Destination (Join-Path $linux $name)
 		}
 		Copy-Item -LiteralPath (Join-Path $scripts "backup-staging-release.ps1") -Destination $root
-		'{"OssHost":"https://updates.example.test/custom"}' | Set-Content -LiteralPath $config -Encoding utf8
+		'{"OssHost":"https://updates.example.test/custom","TestOssHost":"https://test.example.test/feed"}' | Set-Content -LiteralPath $config -Encoding utf8
 		$output = Join-Path $root "output"
 		$old = Join-Path $output "OldRelease"
 		$staging = Join-Path $output "StagingRelease"

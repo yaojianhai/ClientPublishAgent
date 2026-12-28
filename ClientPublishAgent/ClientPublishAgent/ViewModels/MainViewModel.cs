@@ -27,9 +27,9 @@ public partial class ManualPackageTarget(string architecture) : ViewModelBase
     public partial double Progress { get; set; }
     public string ProgressLabel => Progress >= 100 ? "100%" : Progress == 0 ? "0%" : $"约 {Progress:0.#}%";
     [ObservableProperty] public partial bool Failed { get; set; }
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingTask))]
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingTask), nameof(ShowProgress))]
     public partial bool UploadPending { get; set; }
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingTask), nameof(PendingAction))]
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingTask), nameof(PendingAction), nameof(ShowProgress))]
     public partial bool InstallerPending { get; set; }
     public bool HasPendingTask => UploadPending || InstallerPending;
     public string PendingAction => InstallerPending ? "补做安装包" : "补传升级包";
@@ -39,7 +39,8 @@ public partial class ManualPackageTarget(string architecture) : ViewModelBase
         InstallerPending = DesktopReleasePlan.InstallerPending(OutputPath, runtime);
     }
     [ObservableProperty] public partial string OutputPath { get; set; } = "";
-    [ObservableProperty] public partial bool Selected { get; set; }
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(ShowProgress))] public partial bool Selected { get; set; }
+    public bool ShowProgress => Selected || HasPendingTask;
     [ObservableProperty] public partial string CurrentVersion { get; set; } = "1.0.0";
     [ObservableProperty] public partial string NextVersion { get; set; } = "1.0.0";
 }
@@ -158,6 +159,9 @@ public partial class MainViewModel : ViewModelBase
         Arm64.PropertyChanged += TargetChanged;
         WindowsPublishConfigStore.ConfigurationChanged += PublishConfigurationChanged;
         RefreshVersions();
+        // 仅启动时定位唯一有待办的渠道，手动切换后不抢回选择。
+        if (!X64.HasPendingTask && !Arm64.HasPendingTask && OtherPendingHint.Length > 0)
+            IsBeta = true;
     }
 
     partial void OnSigningIdentityChanged(string value) => SaveSigningSettings();
@@ -187,15 +191,31 @@ public partial class MainViewModel : ViewModelBase
 
     private void PublishConfigurationChanged() => Dispatcher.UIThread.Post(RefreshVersions);
 
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasOtherPending))]
+    public partial string OtherPendingHint { get; set; } = "";
+    public bool HasOtherPending => OtherPendingHint.Length > 0;
+
+    [RelayCommand]
+    private void ShowOtherPending()
+    {
+        if (!IsRunning && OtherPendingHint.Length > 0) IsBeta = !IsBeta;
+    }
+
     private void RefreshVersions()
     {
         if (IsRunning) return;
+        var other = new List<string>();
         foreach (var target in new[] { X64, Arm64 })
         {
             try
             {
                 var (plugin, runtime) = GetPluginSelection(target);
-                var root = TaskCatalog.GetDesktopOutputRoot(plugin, DesktopScriptsDirectory, runtime, IsBeta);
+                var stable = TaskCatalog.GetDesktopOutputRoot(plugin, DesktopScriptsDirectory, runtime);
+                var beta = TaskCatalog.GetBetaRoot(stable, runtime);
+                var root = IsBeta ? beta : stable;
+                var alternate = IsBeta ? stable : beta;
+                if (DesktopReleasePlan.InstallerPending(alternate, runtime)) other.Add(target.Architecture + " 补做安装包");
+                else if (DesktopReleasePlan.UploadPending(alternate, runtime)) other.Add(target.Architecture + " 补传升级包");
                 target.OutputPath = root;
                 target.RefreshPending(runtime);
                 var versions = PackagingVersionReader.GetLatestPatchVersions(root)
@@ -210,6 +230,7 @@ public partial class MainViewModel : ViewModelBase
                 Status = $"{target.Architecture} 自动读取版本失败：{ex.Message}";
             }
         }
+        OtherPendingHint = other.Count == 0 ? "" : $"查看{(IsBeta ? "正式版" : "Beta")}待办 · {string.Join("、", other)}";
         UpdateCache();
     }
 
@@ -367,7 +388,7 @@ public partial class MainViewModel : ViewModelBase
     private async Task RunAsync()
     {
         if (IsRunning) return;
-        if (!IsConfirmed || !HasSelection) { Status = "请选择架构并确认发布目录及备份。"; return; }
+        if (!IsConfirmed || (_uploadTarget is null && !HasSelection)) { Status = "请选择架构并确认发布目录及备份。"; return; }
         var targets = _uploadTarget is { } single ? new[] { single } : new[] { X64, Arm64 }.Where(t => t.Selected).ToArray();
         IsRunning = true;
         CanRetry = false;
@@ -397,7 +418,7 @@ public partial class MainViewModel : ViewModelBase
                 return;
             }
             if (IsMacOSSelected) TaskCatalog.ValidateMacSigning(SigningIdentity, NotaryKeychainProfile);
-            var source = _resume && IsMacOSSelected && !IsBeta ? "" : SourceDirectory;
+            var source = SourceDirectory;
             if (!(_resume && IsMacOSSelected))
             {
                 PackagingPathProvider.ResolveRepositoryRoot(source);

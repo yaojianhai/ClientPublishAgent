@@ -3,6 +3,7 @@
 	[ValidateSet('win-x64','win-arm64')][string]$RuntimeIdentifier = 'win-x64',
 	[string]$NextVersion,
 	[string]$OssHost,
+	[ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Production',
 	[string]$RootDirectory,
 	[string]$SourceDirectory = $env:CLIENT_PUBLISH_SOURCE_DIRECTORY,
 	[bool]$BackupStagingRelease = $true,
@@ -15,7 +16,7 @@ $ErrorActionPreference = "Stop"
 $configScript = Join-Path $PSScriptRoot "publish-config.ps1"
 . $configScript
 . (Join-Path (Split-Path -Parent $PSScriptRoot) "publish-root-config.ps1")
-if (!$Beta) { $OssHost = Resolve-DesktopOssHost -RuntimeIdentifier $RuntimeIdentifier -OssHost $OssHost }
+$OssHost = Resolve-DesktopOssHost -RuntimeIdentifier $RuntimeIdentifier -OssHost $OssHost -ArtifactEnvironment $ArtifactEnvironment
 # 必须与 publish-win-x64.ps1 和安装包脚本使用同一发布根目录。
 $rootDirectory = if ([string]::IsNullOrWhiteSpace($RootDirectory)) { Get-WindowsPublishRootDirectory -RuntimeIdentifier $RuntimeIdentifier } else { [System.IO.Path]::GetFullPath($RootDirectory) }
 $stagingDirectory = Join-Path $rootDirectory "StagingRelease"
@@ -24,7 +25,6 @@ if ($Beta) {
 	Assert-BetaSettings $stagingDirectory
 	if ($PackageType -ne 'installer' -and [IO.File]::Exists((Join-Path $rootDirectory 'OldRelease/generalupdate.manifest.json'))) {
 		Assert-BetaSettings (Join-Path $rootDirectory 'OldRelease')
-		$OssHost = Resolve-BetaOssHost $SourceDirectory $RuntimeIdentifier
 	}
 }
 . (Join-Path $PSScriptRoot "release-windows.ps1")

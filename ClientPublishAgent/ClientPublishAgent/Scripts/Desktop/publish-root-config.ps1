@@ -100,30 +100,6 @@ function Assert-BetaSettings([string]$Stage) {
 	}
 }
 
-# 清单包含完整下载链接。与终端按相同站点和节点取址，失败时不写入正式地址。
-function Resolve-BetaOssHost([string]$SourceDirectory, [string]$Runtime) {
-	if (!$SourceDirectory) { throw '生成 beta 升级包需要终端源码目录。' }
-	$config = Get-Content -LiteralPath (Join-Path $SourceDirectory 'WarrenqF1/Configs/sites.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-	$group = $config.ServerGroups | Where-Object GroupKey -eq 'DebugServers'
-	$site = $group.Sites[1]
-	if ($site.Name -cne 'NGFT-Test' -or $site.Protocol -notin 'http','https') { throw '未找到测试站点 NGFT-Test。' }
-	$endpoint = [UriBuilder]::new($site.Protocol, $site.Server, $site.Port, $site.Url).Uri
-	$body = @{ServerNum='ServerList_Test1'; ProductCode='WarrenQ_API'; PlatformType='XFPC'} | ConvertTo-Json -Compress
-	$response = Invoke-RestMethod -Method Post -Uri $endpoint -ContentType 'application/json' -Body $body -TimeoutSec 30 -ErrorAction Stop
-	$node = $response.data.serverlist | Where-Object name -eq 'WarrenqF1Update' | Select-Object -First 1
-	$address = $null
-	if ($response.code -ne 200 -or ![uri]::TryCreate([string]$node.value, [UriKind]::Absolute, [ref]$address) -or
-		$address.Scheme -notin 'http','https' -or !$address.Host -or $address.UserInfo -or $address.Query -or $address.Fragment) {
-		throw '测试站点 serverlist 未返回有效的 WarrenqF1Update 升级基础地址。'
-	}
-	$base = $address.AbsoluteUri.TrimEnd('/')
-	if ($base.Split('/')[-1] -match '^(win|linux|osx)-(x64|arm64)$') { throw '测试升级基础地址不能包含平台和架构后缀。' }
-	$production = [uri](Resolve-DesktopOssHost -RuntimeIdentifier $Runtime)
-	$target = [uri]($base + '/' + $Runtime)
-	if ($target.AbsoluteUri -eq $production.AbsoluteUri) { throw '测试升级地址与正式版相同，已停止生成升级包。' }
-	return $target.AbsoluteUri
-}
-
 function Assert-DesktopBuildInputs {
 	param([string[]]$Projects, [string]$Node, [string]$Root)
 	foreach ($path in @($Projects) + $Node) {
@@ -185,12 +161,15 @@ function Resolve-DesktopPublishRootDirectory {
 function Resolve-DesktopOssHost {
 	param(
 		[Parameter(Mandatory)][ValidateSet("win-x64", "win-arm64", "linux-arm64", "linux-x64", "osx-arm64", "osx-x64")][string]$RuntimeIdentifier,
-		[string]$OssHost
+		[string]$OssHost,
+		[ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Production'
 	)
 	if (-not [string]::IsNullOrWhiteSpace($OssHost)) { return $OssHost }
 	$configPath = Join-Path $PSScriptRoot "win-package/publish-config.json"
 	$config = if (Test-Path -LiteralPath $configPath -PathType Leaf) { Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json -ErrorAction Stop } else { $null }
-	$baseAddress = if ($null -eq $config -or [string]::IsNullOrWhiteSpace([string]$config.OssHost)) { "https://cloud.gildata.com/gil/upgrade/WarrenQ/WarrenqF1" } else { ([string]$config.OssHost).Trim() }
+	$baseAddress = if ($ArtifactEnvironment -eq 'Test') {
+		if ([string]::IsNullOrWhiteSpace([string]$config.TestOssHost)) { "http://10.106.24.49/warrenqf1-updates" } else { ([string]$config.TestOssHost).Trim() }
+	} elseif ($null -eq $config -or [string]::IsNullOrWhiteSpace([string]$config.OssHost)) { "https://cloud.gildata.com/gil/upgrade/WarrenQ/WarrenqF1" } else { ([string]$config.OssHost).Trim() }
 	$uri = $null
 	if ($baseAddress.Length -gt 2048 -or $baseAddress -match '[\x00-\x1f\x7f]' -or
 		-not [Uri]::TryCreate($baseAddress, [UriKind]::Absolute, [ref]$uri) -or
@@ -202,6 +181,45 @@ function Resolve-DesktopOssHost {
 		throw "升级基础地址不能包含平台和架构后缀。"
 	}
 	return $baseAddress.TrimEnd('/') + "/" + $RuntimeIdentifier
+}
+
+# 使用与终端登录相同的站点和 ServerNum。服务端只负责核对，清单仍使用打包配置。
+function Confirm-DesktopOssHost {
+	param([string]$SourceDirectory, [string]$RuntimeIdentifier, [string]$OssHost,
+		[ValidateSet('Test','Production')][string]$ArtifactEnvironment)
+	$production = $ArtifactEnvironment -eq 'Production'
+	$label = if ($production) { '生产环境' } else { '测试环境' }
+	$groupKey = if ($production) { 'Servers' } else { 'DebugServers' }
+	$index = if ($production) { 0 } else { 1 }
+	$name = if ($production) { 'NGFT' } else { 'NGFT-Test' }
+	Write-Host "[阶段] 校验$label 升级地址"
+	try {
+		$configured = Resolve-DesktopOssHost -RuntimeIdentifier $RuntimeIdentifier -OssHost $OssHost -ArtifactEnvironment $ArtifactEnvironment
+		if (!$SourceDirectory) { throw '缺少终端源码目录，无法读取 sites.json。' }
+		$sites = [IO.File]::ReadAllText((Join-Path $SourceDirectory 'WarrenqF1/Configs/sites.json')) | ConvertFrom-Json -ErrorAction Stop
+		$groups = @($sites.ServerGroups | Where-Object GroupKey -eq $groupKey)
+		if ($groups.Count -ne 1) { throw "未找到唯一站点组 $groupKey。" }
+		$site = $groups[0].Sites[$index]
+		if ($site.Name -cne $name -or $site.Protocol -notin 'http','https' -or !$site.Server -or !$site.Url) { throw "站点 $name 配置无效。" }
+		$endpoint = [UriBuilder]::new($site.Protocol, $site.Server, $site.Port, $site.Url).Uri
+		$body = @{ServerNum="ServerList_Test$index"; ProductCode='WarrenQ_API'; PlatformType='XFPC'} | ConvertTo-Json -Compress
+		$response = Invoke-RestMethod -Method Post -Uri $endpoint -ContentType 'application/json' -Body $body -TimeoutSec 15 -ErrorAction Stop
+		if ([string]$response.code -ne '200') { throw 'getserverlist 返回失败。' }
+		$nodes = @($response.data.serverlist | Where-Object name -eq 'WarrenqF1Update')
+		if ($nodes.Count -ne 1) { throw 'getserverlist 缺少 WarrenqF1Update 或返回了重复节点。' }
+		$address = $null
+		if (![uri]::TryCreate([string]$nodes[0].value, [UriKind]::Absolute, [ref]$address) -or
+			$address.Scheme -notin 'http','https' -or !$address.Host -or $address.UserInfo -or $address.Query -or $address.Fragment -or
+			$address.AbsolutePath.TrimEnd('/') -match '/(win|osx|linux)-(arm64|x64)$') { throw 'WarrenqF1Update 不是有效的升级基础地址。' }
+		$expected = $address.AbsoluteUri.TrimEnd('/') + '/' + $RuntimeIdentifier
+		$actual = [uri]::new($configured, [UriKind]::Absolute)
+		if ($actual.UserInfo -or $actual.Query -or $actual.Fragment) { throw 'OssHost 地址无效。' }
+		if ($actual.AbsoluteUri.TrimEnd('/') -cne $expected) {
+			throw "升级地址不一致。打包配置为 $configured，按 WarrenqF1Update 应为 $expected。"
+		}
+		Write-Host "$label WarrenqF1Update 校验通过，OssHost = $configured"
+		return $configured
+	} catch { throw "$label $name 升级地址校验失败，已停止发布。$($_.Exception.Message)" }
 }
 
 function Get-MacSparkleDirectory {

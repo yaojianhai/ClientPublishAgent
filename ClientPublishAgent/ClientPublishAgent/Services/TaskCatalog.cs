@@ -22,7 +22,7 @@ public interface ITaskPlugin
 public static class TaskCatalog
 {
     public static string UpgradeUploadPath(bool beta, string runtime) =>
-        $"Release_local/WarrenqF1{(beta ? "-Beta" : "")}/Updates/{runtime}/yyyyMM.dd.NNN/";
+        $"Release_local/WarrenqF1/Updates{(beta ? "-Beta" : "")}/{runtime}/yyyyMM.dd.NNN/";
 
     public static NativeHost Host => OperatingSystem.IsWindows() ? NativeHost.Windows :
         OperatingSystem.IsMacOS() ? NativeHost.MacOS : NativeHost.Linux;
@@ -101,12 +101,12 @@ public static class TaskCatalog
         new MarketServerPlugin()
     ];
     public static ITaskPlugin Get(string id) => Plugins.SingleOrDefault(p => p.Id == id) ?? throw new ArgumentException("Unknown plugin.");
-    public static string GetDesktopOssHost(string scriptsRoot, string runtimeIdentifier, string explicitHost)
+    public static string GetDesktopOssHost(string scriptsRoot, string runtimeIdentifier, string explicitHost, bool useProduction = true)
     {
         if (!string.IsNullOrWhiteSpace(explicitHost)) return explicitHost;
         var configPath = Path.Combine(Path.GetFullPath(scriptsRoot), "win-package", "publish-config.json");
         var config = new WindowsPublishConfigStore(configPath);
-        return config.OssHost + "/" + runtimeIdentifier;
+        return (useProduction ? config.OssHost : config.TestOssHost) + "/" + runtimeIdentifier;
     }
     public static void ValidateMacSigning(string? identity, string? profile)
     {
@@ -176,8 +176,7 @@ public static class TaskCatalog
             if (id == "macos-package")
                 args.AddRange(["-SigningIdentity", request.SigningIdentity!.Trim(),
                     "-NotaryKeychainProfile", request.NotaryKeychainProfile!.Trim()]);
-            if (!request.Beta)
-                args.AddRange(["-OssHost", GetDesktopOssHost(request.ScriptsRoot, request.RuntimeIdentifier, request.OssHost)]);
+            args.AddRange(["-OssHost", GetDesktopOssHost(request.ScriptsRoot, request.RuntimeIdentifier, request.OssHost, request.UseProductionArtifacts)]);
             var root = GetDesktopOutputRoot(id, request.ScriptsRoot, request.RuntimeIdentifier, request.Beta);
             args.AddRange(["-RootDirectory", root]);
             if (request.Beta) args.Add("-Beta");

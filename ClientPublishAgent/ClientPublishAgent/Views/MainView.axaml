@@ -33,24 +33,25 @@
                     </Grid>
                     <StackPanel Spacing="2">
                         <Grid ColumnDefinitions="*,Auto">
-                            <TextBlock Text="共享依赖" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <TextBlock Text="打包环境与共享依赖" FontWeight="SemiBold" VerticalAlignment="Center" />
                             <Button Grid.Column="1" Content="打开缓存目录" Tag="{Binding CachePath}" Click="OpenPath" Padding="10,4" />
                         </Grid>
                         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
                             <CheckBox x:Name="UseProductionArtifactsInput" Content="使用生产环境"
                                       IsChecked="{Binding UseProductionArtifacts, Mode=TwoWay}"
-                                      ToolTip.Tip="同时切换 OpenClaw 和 node_modules 的下载来源，不改变升级包上传地址。" />
+                                      ToolTip.Tip="同时切换升级下载地址和共享依赖来源，上传仓库仍由 Beta 选项决定。" />
                             <TextBlock Grid.Column="1" Text="{Binding ArtifactEnvironmentLabel}" VerticalAlignment="Center"
                                        HorizontalAlignment="Right" FontSize="13" FontWeight="SemiBold" />
                         </Grid>
                         <TextBlock Text="{Binding CacheStatus}" TextWrapping="Wrap" FontSize="13" ToolTip.Tip="{Binding CachePath}" />
-                        <TextBlock Text="各环境独立缓存，缺失时自动下载。" FontSize="13" Opacity="0.75" />
+                        <TextBlock Text="升级下载地址随环境切换，Beta 选项不影响选址。" FontSize="13" Opacity="0.75" />
                         <CheckBox x:Name="RefreshOpenClawInput" Content="重新下载 OpenClaw" IsChecked="{Binding RefreshOpenClaw, Mode=TwoWay}" />
                         <CheckBox x:Name="RefreshNodeModulesInput" IsChecked="{Binding RefreshNodeModules, Mode=TwoWay}"><TextBlock Text="重新下载 node_modules" /></CheckBox>
                     </StackPanel>
                     <TextBlock Text="发布类型" FontWeight="SemiBold" />
                     <CheckBox x:Name="BetaReleaseInput" Content="发布 Warrenq F1 beta" IsChecked="{Binding IsBeta, Mode=TwoWay}"
                               ToolTip.Tip="测试版使用同级的 -Beta 目录。手工打包和 Agent 最新版打包共用此选项。" />
+                    <Button Content="{Binding OtherPendingHint}" IsVisible="{Binding HasOtherPending}" Command="{Binding ShowOtherPendingCommand}" />
                     <ComboBox ItemsSource="{Binding ReleaseTypes}" SelectedItem="{Binding SelectedReleaseType}" HorizontalAlignment="Stretch" />
                     <TextBlock IsVisible="{Binding IsBeta}" Text="beta 使用独立升级基线和制品目录，连接测试环境时自动升级，连接上海站时跳过。" TextWrapping="Wrap" FontSize="13"
                                ToolTip.Tip="{Binding UploadHint}" />
@@ -72,7 +73,7 @@
                     <TextBlock Text="任务进度" FontSize="16" FontWeight="SemiBold" />
                     <TextBlock Grid.Column="1" Text="{Binding Elapsed}" VerticalAlignment="Center" />
                 </Grid>
-                <Border Grid.Row="1" Padding="12,8" CornerRadius="6" Background="#0F168594" IsVisible="{Binding X64.Selected}">
+                <Border Grid.Row="1" Padding="12,8" CornerRadius="6" Background="#0F168594" IsVisible="{Binding X64.ShowProgress}">
                     <Grid ColumnDefinitions="56,*,Auto,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="6">
                         <TextBlock Text="x64" FontWeight="SemiBold" VerticalAlignment="Center" />
                         <TextBlock Grid.Column="1" Text="{Binding X64.Stage}" TextWrapping="Wrap" VerticalAlignment="Center" />
@@ -87,7 +88,7 @@
                                      Maximum="100" Height="6" Margin="0,6,0,0" CornerRadius="3" />
                     </Grid>
                 </Border>
-                <Border Grid.Row="2" Padding="12,8" CornerRadius="6" Background="#0F168594" IsVisible="{Binding Arm64.Selected}">
+                <Border Grid.Row="2" Padding="12,8" CornerRadius="6" Background="#0F168594" IsVisible="{Binding Arm64.ShowProgress}">
                     <Grid ColumnDefinitions="56,*,Auto,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="6">
                         <TextBlock Text="arm64" FontWeight="SemiBold" VerticalAlignment="Center" />
                         <TextBlock Grid.Column="1" Text="{Binding Arm64.Stage}" TextWrapping="Wrap" VerticalAlignment="Center" />

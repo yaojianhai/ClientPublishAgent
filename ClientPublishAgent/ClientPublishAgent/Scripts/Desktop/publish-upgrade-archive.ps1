@@ -179,7 +179,7 @@ function Get-UpgradeFolder($Client, $Uri) {
 
 function Resolve-UpgradeBuild($Client, $Storage, $Destination, $FileName) {
 	$day = Get-UpgradeBuildDay
-	# 旧测试版的编号属于原目录，迁移到独立项目后必须重新分配。旧正式版编号仍可复用。
+	# 旧测试版的编号属于原目录，切换上传路径后必须重新分配。旧正式版编号仍可复用。
 	$sameDestination = $state.UploadDestination -ceq $Destination -or (!$state.UploadDestination -and !$state.Beta)
 	if ($state.UploadBuild -and $sameDestination) {
 		$previous = [string]$state.UploadBuild
@@ -193,44 +193,44 @@ function Resolve-UpgradeBuild($Client, $Storage, $Destination, $FileName) {
 	}
 	$prefix = "/$day."
 	$next = 0
-	# 按渠道和系统分别取远端最大序号。目录冲突时重新查询，不能覆盖其他打包机的制品。
-	for ($attempt = 0; $attempt -lt 10; $attempt++) {
-		$folder = Get-UpgradeFolder $Client $Storage
-		foreach ($item in $folder.children) {
-			if ($item.folder -eq $true -and $item.uri.StartsWith($prefix, [StringComparison]::Ordinal) -and
-				$item.uri.Substring($prefix.Length) -cmatch '\A[0-9]{3}\z') {
-				$next = [Math]::Max($next, 1 + [int]$Matches[0])
-			}
+	# 只查询编号。直接 PUT ZIP，由 Artifactory 创建父目录。
+	$folder = Get-UpgradeFolder $Client $Storage
+	foreach ($item in $folder.children) {
+		if ($item.folder -eq $true -and $item.uri.StartsWith($prefix, [StringComparison]::Ordinal) -and
+			$item.uri.Substring($prefix.Length) -cmatch '\A[0-9]{3}\z') {
+			$next = [Math]::Max($next, 1 + [int]$Matches[0])
 		}
-		if ($next -gt 999) { throw "$RuntimeIdentifier 在 $day 的制品编号已用完（000–999）。" }
-		$build = $day + '.' + $next.ToString('D3', [Globalization.CultureInfo]::InvariantCulture)
-		$create = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Put, "$Destination/$build/")
-		try {
-			$create.Headers.Add('If-None-Match', '*')
-			$response = $Client.SendAsync($create).GetAwaiter().GetResult()
-			try {
-				$status = [int]$response.StatusCode
-				if ($status -in 409,412) { $next++; continue }
-				if ($status -in 408,429,500,502,503,504) { throw [Net.Http.HttpRequestException]::new("目录创建 HTTP $status") }
-				if ($status -notin 200,201,204 -or $response.Content.Headers.ContentType.MediaType -eq 'text/html') {
-					throw "创建制品目录失败 HTTP $status：$Destination/$build/"
-				}
-			} finally { $response.Dispose() }
-		} finally { $create.Dispose() }
-		# 发送 ZIP 前持久化编号。重试只从受信任的固定仓库地址与此编号拼接目标。
-		Add-Member -InputObject $state -NotePropertyName UploadBuild -NotePropertyValue $build -Force
-		Add-Member -InputObject $state -NotePropertyName UploadDestination -NotePropertyValue $Destination -Force
-		Save-UploadState
-		return $build
 	}
-	throw '多次创建制品目录冲突，请稍后补传。'
+	if ($next -gt 999) { throw "$RuntimeIdentifier 在 $day 的制品编号已用完（000–999）。" }
+	$build = $day + '.' + $next.ToString('D3', [Globalization.CultureInfo]::InvariantCulture)
+	# 发送 ZIP 前持久化编号。重试只从受信任的固定仓库地址与此编号拼接目标。
+	Add-Member -InputObject $state -NotePropertyName UploadBuild -NotePropertyValue $build -Force
+	Add-Member -InputObject $state -NotePropertyName UploadDestination -NotePropertyValue $Destination -Force
+	Save-UploadState
+	return $build
+}
+
+function Get-UpgradeRejectionDetail($Response, [string]$ApiToken) {
+	# 只提取仓库的错误消息，避免把代理网页、请求头或凭据写入日志。
+	if ($Response.Content.Headers.ContentType.MediaType -eq 'text/html') { return '服务器返回了 HTML，请核查代理或网关日志。' }
+	try {
+		$body = $Response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+		if (!$body -or $body.Length -gt 32768) { return '' }
+		$errorData = $body | ConvertFrom-Json -ErrorAction Stop
+		$message = @($errorData.errors)[0].message
+		if (!$message) { $message = $errorData.message }
+		if ($message -isnot [string] -or !$message.Trim()) { return '' }
+		$message = $message.Replace($ApiToken, '[已隐藏]') -replace '[\p{Cc}\p{Cf}]+',' '
+		if ($message -match '(?i)authorization|bearer\s|password|token\s*[:=]|api[-_ ]?key|X-JFrog-Art-Api|https?://[^/\s]+@') { return '' }
+		return '仓库返回：' + $message.Substring(0, [Math]::Min(500, $message.Length))
+	} catch { return '' }
 }
 
 function Send-UpgradeArchive($Path, $Hash) {
 	Write-Host '[阶段] 上传升级包'
-	$project = if ($state.Beta) { 'WarrenqF1-Beta' } else { 'WarrenqF1' }
+	$updates = if ($state.Beta) { 'Updates-Beta' } else { 'Updates' }
 	$base = 'https://repo.gildata.com:443/artifactory'
-	$repoPath = "Release_local/$project/Updates/$RuntimeIdentifier"
+	$repoPath = "Release_local/WarrenqF1/$updates/$RuntimeIdentifier"
 	$destination = "$base/$repoPath"
 	$storage = "$base/api/storage/$repoPath"
 	$fileName = [IO.Path]::GetFileName($Path)
@@ -253,6 +253,7 @@ function Send-UpgradeArchive($Path, $Hash) {
 				$content = [Net.Http.StreamContent]::new([IO.File]::OpenRead($Path))
 				$content.Headers.ContentType = [Net.Http.Headers.MediaTypeHeaderValue]::new('application/zip')
 				# 对同名制品先核对摘要，网络中断后的重试也能识别上次已成功的上传。
+				$operation = 'HEAD 检查同名 ZIP'
 				$probe = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Head, $url)
 				try {
 					$response = $client.SendAsync($probe).GetAwaiter().GetResult()
@@ -266,6 +267,8 @@ function Send-UpgradeArchive($Path, $Hash) {
 				} finally { $probe.Dispose() }
 				if ([int]$response.StatusCode -eq 404) {
 					$response.Dispose()
+					$operation = 'PUT 上传 ZIP'
+					Write-Host "同名 ZIP 检查返回 HTTP 404，开始 PUT 上传。"
 					$put = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Put, $url)
 					try {
 						$put.Headers.Add('X-Checksum-Sha256', $Hash)
@@ -291,7 +294,9 @@ function Send-UpgradeArchive($Path, $Hash) {
 					return
 				}
 				if ($status -notin 408,409,412,429,500,502,503,504) {
-					throw "Artifactory 上传失败 HTTP $status，请检查 $repoPath/ 写入权限和同名制品。"
+					$detail = Get-UpgradeRejectionDetail $response $token
+					$hint = if ($operation.StartsWith('HEAD')) { '未发送 ZIP，请核对文件读取权限。' } else { '请核对上传账号对目标路径的部署权限及仓库策略。' }
+					throw "Artifactory $operation 失败 HTTP $status，$url。$detail $hint"
 				}
 			} catch [Net.Http.HttpRequestException], [OperationCanceledException] {
 				$status = '网络异常或超时'

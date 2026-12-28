@@ -10,6 +10,8 @@ try {
 		Copy-Item -LiteralPath (Join-Path $scripts "mac-package/$name") -Destination $mac
 	}
 	Copy-Item -LiteralPath (Join-Path $scripts 'publish-root-config.ps1') -Destination $root
+	# 此用例隔离站点请求，真实入口校验由 CheckDesktopOssHost 覆盖。
+	Add-Content -LiteralPath (Join-Path $root 'publish-root-config.ps1') -Value 'function Confirm-DesktopOssHost($src,$rid,$address,$mode) { Resolve-DesktopOssHost $rid $address $mode }'
 	Set-Content -LiteralPath (Join-Path $root 'backup-staging-release.ps1') -Value 'function Backup-StagingRelease { param($StagingDirectory, $Version) }'
 	Set-Content -LiteralPath (Join-Path $mac 'publish-mac.ps1') -Value 'param($RootDirectory,$RuntimeIdentifier,$PublishAot) New-Item -ItemType Directory -Path (Join-Path $RootDirectory "StagingRelease") -Force | Out-Null'
 	Set-Content -LiteralPath (Join-Path $mac 'upgrade-mac.ps1') -Value 'param($CurrentVersion,$NextVersion,$RuntimeIdentifier,$OssHost,$RootDirectory,$BackupStagingRelease,$SigningIdentity,$NotaryKeychainProfile,$BundleIdentifier,$InstallerOutputDirectory) if ($InstallerOutputDirectory) { & (Join-Path $PSScriptRoot "package-mac.ps1") -SigningIdentity $SigningIdentity -NotaryKeychainProfile $NotaryKeychainProfile }'

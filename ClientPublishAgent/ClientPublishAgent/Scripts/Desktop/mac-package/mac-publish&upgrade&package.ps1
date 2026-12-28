@@ -42,6 +42,7 @@ if ([string]::IsNullOrWhiteSpace($runtimeIdentifierForRoot)) {
 	}
 }
 $scriptsDirectory = Split-Path -Parent $PSScriptRoot
+$OssHost = Confirm-DesktopOssHost $SourceDirectory $runtimeIdentifierForRoot $OssHost $ArtifactEnvironment
 $repoRoot = if ([string]::IsNullOrWhiteSpace($SourceDirectory)) { Split-Path -Parent $scriptsDirectory } else { Split-Path -Parent ([System.IO.Path]::GetFullPath($SourceDirectory)) }
 $rootDirectory = if ([string]::IsNullOrWhiteSpace($runtimeIdentifierForRoot)) { throw "无法解析 macOS 运行时标识，无法确定发布根目录。" } else { Resolve-DesktopPublishRootDirectory -RuntimeIdentifier $runtimeIdentifierForRoot -RepositoryRoot $repoRoot -RootDirectory $RootDirectory }
 $dmgPrefix = 'WarrenqF1'

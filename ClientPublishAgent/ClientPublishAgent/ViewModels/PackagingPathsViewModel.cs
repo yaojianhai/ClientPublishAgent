@@ -16,6 +16,7 @@ public partial class PackagingPathsViewModel : ViewModelBase
 	[ObservableProperty] private string _linuxPublishRootDirectory = "";
 	[ObservableProperty] private string _macOSPublishRootDirectory = "";
 	[ObservableProperty] public partial string OssHost { get; set; } = "";
+	[ObservableProperty] public partial string TestOssHost { get; set; } = "";
 	[ObservableProperty] public partial string Status { get; set; } = "";
 	public bool IsWindowsHost => OperatingSystem.IsWindows();
 	public bool IsLinuxHost => OperatingSystem.IsLinux();
@@ -28,6 +29,7 @@ public partial class PackagingPathsViewModel : ViewModelBase
 		LinuxPublishRootDirectory = _publishConfigStore.LinuxRootDirectory;
 		MacOSPublishRootDirectory = _publishConfigStore.MacOSRootDirectory;
 		OssHost = _publishConfigStore.OssHost;
+		TestOssHost = _publishConfigStore.TestOssHost;
 		PackagingPathsStore.SourceDirectoryChanged += HandleSourceDirectoryChanged;
 	}
 
@@ -38,9 +40,10 @@ public partial class PackagingPathsViewModel : ViewModelBase
 	{
 		try
 		{
-			_publishConfigStore.SaveOssHost(OssHost);
+			_publishConfigStore.SaveOssHost(OssHost, TestOssHost);
+			TestOssHost = _publishConfigStore.TestOssHost;
 			OssHost = _publishConfigStore.OssHost;
-			Status = "升级基础地址已保存，打包时自动追加目标平台和架构。";
+			Status = "生产和测试升级地址已保存，打包时自动追加目标平台和架构。";
 		}
 		catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or InvalidOperationException)
 		{

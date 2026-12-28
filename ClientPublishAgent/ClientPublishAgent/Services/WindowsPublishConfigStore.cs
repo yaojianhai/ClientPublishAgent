@@ -8,6 +8,7 @@ namespace ClientPublishAgent.Services;
 
 public sealed class WindowsPublishConfigStore
 {
+	public const string DefaultTestOssHost = "http://10.106.24.49/warrenqf1-updates";
 	public const string DefaultOssHost = "https://cloud.gildata.com/gil/upgrade/WarrenQ/WarrenqF1";
 	private readonly string _configPath;
 	private static readonly JsonSerializerOptions SerializerOptions = new() { WriteIndented = true, PropertyNamingPolicy = null };
@@ -16,6 +17,7 @@ public sealed class WindowsPublishConfigStore
 	public string LinuxRootDirectory { get; private set; } = "";
 	public string MacOSRootDirectory { get; private set; } = "";
 	public string OssHost { get; private set; } = DefaultOssHost;
+	public string TestOssHost { get; private set; } = DefaultTestOssHost;
 	public static event Action? ConfigurationChanged;
 
 	public WindowsPublishConfigStore(string? configPath = null)
@@ -32,6 +34,7 @@ public sealed class WindowsPublishConfigStore
 		RootDirectory = config?.RootDirectory ?? "";
 		LinuxRootDirectory = config?.LinuxRootDirectory ?? "";
 		MacOSRootDirectory = config?.MacOSRootDirectory ?? "";
+		TestOssHost = string.IsNullOrWhiteSpace(config?.TestOssHost) ? DefaultTestOssHost : ValidateOssHost(config.TestOssHost);
 		OssHost = string.IsNullOrWhiteSpace(config?.OssHost) ? DefaultOssHost : ValidateOssHost(config.OssHost);
 	}
 
@@ -50,12 +53,17 @@ public sealed class WindowsPublishConfigStore
 		return address.TrimEnd('/');
 	}
 
-	public void SaveOssHost(string value)
+	public void SaveOssHost(string value, string? testValue = null)
 	{
-		var address = ValidateOssHost(value);
 		Load();
-		SaveConfiguration(new Configuration(RootDirectory, LinuxRootDirectory, MacOSRootDirectory, address));
+		var address = ValidateOssHost(value);
+		testValue ??= TestOssHost;
+		var test = ValidateOssHost(testValue);
+		if (string.Equals(new Uri(address).AbsoluteUri, new Uri(test).AbsoluteUri, StringComparison.OrdinalIgnoreCase))
+			throw new ArgumentException("生产和测试升级地址不能相同。");
+		SaveConfiguration(new Configuration(RootDirectory, LinuxRootDirectory, MacOSRootDirectory, address, test));
 		OssHost = address;
+		TestOssHost = test;
 	}
 
 	public void SaveRootDirectory(string rootDirectory)
@@ -65,7 +73,7 @@ public sealed class WindowsPublishConfigStore
 
 		var path = rootDirectory.Trim();
 		Load();
-		SaveConfiguration(new Configuration(path, LinuxRootDirectory, MacOSRootDirectory, OssHost));
+		SaveConfiguration(new Configuration(path, LinuxRootDirectory, MacOSRootDirectory, OssHost, TestOssHost));
 		RootDirectory = path;
 	}
 
@@ -87,7 +95,7 @@ public sealed class WindowsPublishConfigStore
 		Load();
 		var linuxRootDirectory = isLinux ? path : LinuxRootDirectory;
 		var macOSRootDirectory = isLinux ? MacOSRootDirectory : path;
-		SaveConfiguration(new Configuration(RootDirectory, linuxRootDirectory, macOSRootDirectory, OssHost));
+		SaveConfiguration(new Configuration(RootDirectory, linuxRootDirectory, macOSRootDirectory, OssHost, TestOssHost));
 		LinuxRootDirectory = linuxRootDirectory;
 		MacOSRootDirectory = macOSRootDirectory;
 	}
@@ -113,7 +121,7 @@ public sealed class WindowsPublishConfigStore
 		(path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && (path[2] == '\\' || path[2] == '/')) ||
 		path.StartsWith("\\\\", StringComparison.Ordinal);
 
-	internal sealed record Configuration(string RootDirectory, string LinuxRootDirectory = "", string MacOSRootDirectory = "", string OssHost = "");
+	internal sealed record Configuration(string RootDirectory, string LinuxRootDirectory = "", string MacOSRootDirectory = "", string OssHost = "", string TestOssHost = "");
 }
 
 [System.Text.Json.Serialization.JsonSerializable(typeof(WindowsPublishConfigStore.Configuration))]

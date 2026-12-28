@@ -35,7 +35,7 @@ function xcrun {
 '@
 	function Test-Exchange($Params, $Responses, $Build = '202612.25.000', $ExpectedError = '') {
 		$shell = [PowerShell]::Create()
-		$destination = "Release_local/$project/Updates/$rid"
+		$destination = "Release_local/WarrenqF1/$updates/$rid"
 		$storage = "/artifactory/api/storage/$destination"
 		$payload = "/artifactory/$destination/$Build/$rid-1.0.3.zip"
 		try {
@@ -70,11 +70,10 @@ function xcrun {
 						$ctx.Response.OutputStream.Write($body,0,$body.Length)
 						continue
 					}
-					if ($event -in 'reserve','conflict') {
-						$slot = if ($event -eq 'conflict') { '202612.25.000' } else { $Build }
-						if ($req.HttpMethod -ne 'PUT' -or $req.RawUrl -cne "/artifactory/$destination/$slot/" -or
-							$req.Headers['If-None-Match'] -ne '*' -or $req.HasEntityBody) { throw "错误的目录创建请求 $($req.RawUrl)" }
-						$ctx.Response.StatusCode = if ($event -eq 'conflict') { 412 } else { 201 }
+					if ($req.HttpMethod -eq 'PUT' -and $req.RawUrl.EndsWith('/')) { throw '禁止预先创建制品目录' }
+					if ($event -eq 'head-denied') {
+						if ($req.HttpMethod -ne 'HEAD' -or $req.RawUrl -cne $payload) { throw 'Expected HEAD for permission check' }
+						$ctx.Response.StatusCode = 403
 						continue
 					}
 					$code = [int]$event
@@ -83,10 +82,15 @@ function xcrun {
 						if ($req.HttpMethod -ne 'HEAD') { throw 'Expected HEAD' }
 						if ($code -eq 200) { $ctx.Response.Headers['X-Checksum-Sha256'] = (Get-FileHash $zip).Hash }
 					} else {
-						if ($req.HttpMethod -ne 'PUT' -or $req.ContentType -ne 'application/zip') { throw 'Expected ZIP PUT' }
+						if ($req.HttpMethod -ne 'PUT' -or $req.Headers['If-None-Match'] -ne '*' -or $req.ContentType -ne 'application/zip') { throw 'Expected ZIP PUT' }
 						$hash = (Get-FileHash -InputStream $req.InputStream -Algorithm SHA256).Hash
 						if ($hash -ne $req.Headers['X-Checksum-Sha256'] -or $hash -ne (Get-FileHash $zip).Hash) { throw 'Content mismatch' }
 						$ctx.Response.Headers['X-Checksum-Sha256'] = $hash
+						if ($code -eq 403) {
+							$body = [Text.Encoding]::UTF8.GetBytes('{"errors":[{"status":403,"message":"deploy denied fixture-only"}]}')
+							$ctx.Response.ContentType = 'application/json'
+							$ctx.Response.ContentLength64 = $body.Length
+						}
 						if ($code -eq 201) {
 							$body = [Text.Encoding]::UTF8.GetBytes((@{ checksums = @{ sha256 = $hash } } | ConvertTo-Json))
 							$ctx.Response.ContentType = 'application/json'
@@ -94,7 +98,7 @@ function xcrun {
 						}
 					}
 					$ctx.Response.StatusCode = $code
-					if ($code -eq 201) { $ctx.Response.OutputStream.Write($body, 0, $body.Length) }
+					if ($code -in 201,403) { $ctx.Response.OutputStream.Write($body, 0, $body.Length) }
 				} finally { $ctx.Response.Close() }
 			}
 			if (!$job.AsyncWaitHandle.WaitOne(8000)) { throw 'Unexpected additional requests' }
@@ -105,6 +109,7 @@ function xcrun {
 	}
 
 	foreach ($channel in 'stable','beta') {
+	$updates = if ($channel -eq 'beta') { 'Updates-Beta' } else { 'Updates' }
 	$project = if ($channel -eq 'beta') { 'WarrenqF1-Beta' } else { 'WarrenqF1' }
 	foreach ($rid in 'win-x64','win-arm64','linux-arm64','linux-x64','osx-arm64','osx-x64') {
 		$target = Join-Path $root "$project/$rid"
@@ -149,7 +154,7 @@ function xcrun {
 		$retry = @{RootDirectory=$target; RuntimeIdentifier=$rid; Retry=$true}
 		[IO.File]::WriteAllText($clock, '202612.25')
 		if ($rid -eq 'win-x64') {
-			Test-Exchange $params @('list','reserve',404,403) '202612.25.010' "HTTP 403.*Release_local/$project/Updates/$rid/"
+			Test-Exchange $params @('list',404,403) '202612.25.010' "PUT 上传 ZIP 失败 HTTP 403.*Release_local/WarrenqF1/$updates/$rid/.*deploy denied \[已隐藏\]"
 			if ((Get-Content $pending -Raw | ConvertFrom-Json).UploadBuild -cne '202612.25.010') { throw '未保存补传编号' }
 			# 错误复制了另一渠道的完整任务（含正确摘要），仍应在请求仓库之前拒绝。
 			$wrongRoot = Join-Path $root "other/$rid"
@@ -175,19 +180,23 @@ function xcrun {
 			[IO.File]::WriteAllText($clock, '202612.26')
 			Test-Exchange $retry @('empty',404,503,'uploaded',200) '202612.25.010'
 			if ((Get-Item $zip).LastWriteTimeUtc -ne $time) { throw 'Rebuilt archive during retry' }
+		} elseif ($rid -eq 'win-arm64') {
+			Test-Exchange $params @('missing','head-denied') -ExpectedError 'HEAD 检查同名 ZIP 失败 HTTP 403.*未发送 ZIP'
+			Test-Exchange $retry @('empty',404,201)
 		} elseif ($rid -eq 'linux-x64') {
-			Test-Exchange $params @('missing','conflict','missing','reserve',404,201) '202612.25.001'
+			Test-Exchange $params @('missing',404,412,'uploaded',200)
 		} elseif ($rid -eq 'linux-arm64') {
 			Test-Exchange $params @('denied') -ExpectedError 'HTTP 403'
 			if ($channel -eq 'beta') {
-				# 旧目录的待上传编号不适用于新项目，补传时从新目录重新查询分配。
+				# 旧目录的待上传编号不适用于新路径，补传时从新目录重新查询分配。
 				$legacy = Get-Content -LiteralPath $pending -Raw | ConvertFrom-Json
 				$legacy | Add-Member -NotePropertyName UploadBuild -NotePropertyValue '202612.24.007'
+				$legacy | Add-Member -NotePropertyName UploadDestination -NotePropertyValue "$local/artifactory/Release_local/WarrenqF1-Beta/Updates/$rid"
 				$legacy | ConvertTo-Json | Set-Content -LiteralPath $pending
 			}
 			Test-Exchange $retry @('limit') -ExpectedError '编号已用完'
-			Test-Exchange $retry @('yesterday','reserve',404,201)
-		} else { Test-Exchange $params @('missing','reserve',404,201) }
+			Test-Exchange $retry @('yesterday',404,201)
+		} else { Test-Exchange $params @('missing',404,201) }
 		if (Test-Path $pending) { throw 'Retry marker not cleared' }
 		$archive = [IO.Compression.ZipFile]::OpenRead($zip)
 		try {

@@ -17,6 +17,8 @@ function Invoke-InstallerProbe([string]$File, [string]$Arguments = '', [switch]$
 try {
 	[void][IO.Directory]::CreateDirectory($win)
 	Copy-Item -LiteralPath "$scripts/publish-root-config.ps1" -Destination $root
+	# 此用例隔离站点请求，真实入口校验由 CheckDesktopOssHost 覆盖。
+	Add-Content -LiteralPath (Join-Path $root 'publish-root-config.ps1') -Value 'function Confirm-DesktopOssHost($src,$rid,$address,$mode) { Resolve-DesktopOssHost $rid $address $mode }'
 	. "$root/publish-root-config.ps1"
 	foreach ($rid in 'win-x64','win-arm64','linux-x64','linux-arm64','osx-x64','osx-arm64') {
 		$expected = Join-Path $root "WarrenqF1-Beta/$rid"
@@ -158,19 +160,6 @@ FunctionEnd
 	catch { if ($_.Exception.Message -notlike '*发布渠道与 beta 不一致*') { throw } }
 	$files = @(Get-ChildItem -LiteralPath $stable -File -Recurse -Force)
 	if ($files.Count -ne 4 -or ($files | Where-Object { (Get-Content -LiteralPath $_.FullName) -cne 'stable' })) { throw '正式版文件被修改。' }
-	[void][IO.Directory]::CreateDirectory("$root/src/WarrenqF1/Configs")
-	Set-Content "$root/src/WarrenqF1/Configs/sites.json" '{"ServerGroups":[{"GroupKey":"DebugServers","Sites":[{},{"Name":"NGFT-Test","Protocol":"https","Server":"test.example.invalid","Port":443,"Url":"/serverlist"}]}]}'
-	$fixtureHost = 'https://test.example.invalid/path/'
-	function Invoke-RestMethod {
-		param($Method,$Uri,$Body,$ContentType,$TimeoutSec,$ErrorAction)
-		$request = $Body | ConvertFrom-Json
-		if ($Method -ne 'Post' -or $Uri.AbsoluteUri -cne 'https://test.example.invalid/serverlist' -or $request.ServerNum -cne 'ServerList_Test1') { throw '测试站点请求错误。' }
-		return @{code=200; data=@{serverlist=@(@{name='WarrenqF1Update';value=$fixtureHost})}}
-	}
-	if ((Resolve-BetaOssHost "$root/src" 'win-x64') -cne 'https://test.example.invalid/path/win-x64') { throw '测试升级地址错误。' }
-	$fixtureHost = (Resolve-DesktopOssHost -RuntimeIdentifier 'win-x64') -replace '/win-x64$','/'
-	try { Resolve-BetaOssHost "$root/src" 'win-x64'; throw '接受了正式地址。' }
-	catch { if ($_.Exception.Message -notlike '*与正式版相同*') { throw } }
 	$plan = $null
 	Publish-DesktopArchive $beta 'win-x64' '1.0.2' '1.0.3' ([ref]$plan) -Beta
 	if (!$plan.Beta) { throw '上传计划未保留 beta 渠道。' }
