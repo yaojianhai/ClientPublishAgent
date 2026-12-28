@@ -37,7 +37,8 @@ Add-Content (Join-Path $RootDirectory 'uploads') "$RuntimeIdentifier-$NextVersio
 		if ((Resolve-DesktopOssHost -RuntimeIdentifier $runtime -ArtifactEnvironment Test) -cne "https://test.example.test/feed/$runtime") { throw "测试地址错误：$runtime" }
 	}
 	if ((Resolve-DesktopOssHost -RuntimeIdentifier linux-x64 -OssHost "http://override.test/full") -cne "http://override.test/full") { throw "显式地址被修改。" }
-	foreach ($value in @('ftp://example.test/a', 'https://user:pass@example.test', 'https://example.test/a?token=x', 'https://example.test/linux-x64')) {
+	foreach ($value in @('ftp://example.test/a', 'https://user:pass@example.test', 'https://example.test/a?token=x', 'https://example.test/linux-x64',
+		'https://example.test/WIN-X64/', 'https://example.test/oss_config.json', 'https://example.test/win-x64/oss_config_beta.json')) {
 		@{ OssHost = $value } | ConvertTo-Json | Set-Content -LiteralPath $config -Encoding utf8
 		$rejected = $false
 		try { Resolve-DesktopOssHost -RuntimeIdentifier linux-x64 | Out-Null } catch { $rejected = $true }

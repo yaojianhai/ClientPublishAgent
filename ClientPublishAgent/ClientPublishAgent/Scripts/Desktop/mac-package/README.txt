@@ -21,7 +21,7 @@ Sparkle 差分升级
 2. 保留上一次实际发布的已签名 DMG 在同架构的 OutputPatchPackage。也可设置 MAC_DELTA_BASE_DMG
    指向该架构、当前版本的正式 DMG。差分以已发布产物为基准。
 3. 脚本重建新版并验证签名、公证票据。只有差分比全量 DMG 小才会写入清单的 Delta 字段。
-   发布时上传完整 DMG、可选的 *.delta.dmg，再更新 HTTPS 上的 mac_app_update.json。
+   发布时上传完整 DMG 和可选的 *.delta.dmg。归档内的 mac_app_update.json 在测试站和正式站均发布为 <平台>/oss_config.json。
    未匹配基准或差分下载、验签、重建失败时，升级器会继续使用同一清单中的全量 DMG。
 
 手工打包中的签名身份和 notarytool 配置名称会自动保存在本机用户数据目录的

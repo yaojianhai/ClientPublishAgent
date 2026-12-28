@@ -291,7 +291,8 @@ finally
         }
         Check(TaskCatalog.GetDesktopOssHost(scripts, "linux-x64", "http://override.test/custom") == "http://override.test/custom",
             "explicit plugin address is not modified");
-        foreach (var invalid in new[] { "", "ftp://example.test/a", "https://user:pass@example.test", "https://example.test/a?token=x", "https://example.test/linux-x64" })
+        foreach (var invalid in new[] { "", "ftp://example.test/a", "https://user:pass@example.test", "https://example.test/a?token=x", "https://example.test/linux-x64",
+            "https://example.test/WIN-X64/", "https://example.test/oss_config.json", "https://example.test/win-x64/oss_config_beta.json" })
         {
             try { reloaded.SaveOssHost(invalid); throw new Exception("FAIL: invalid upgrade base accepted: " + invalid); }
             catch (ArgumentException) { }

@@ -158,6 +158,10 @@ function Resolve-DesktopPublishRootDirectory {
 	return Join-Path $baseDirectory $RuntimeIdentifier
 }
 
+function Test-DesktopUpdateSuffix([uri]$Address) {
+	return [Uri]::UnescapeDataString($Address.AbsolutePath).TrimEnd('/') -match '/((win|osx|linux)-(arm64|x64)|linux-arm|[^/]*\.json)$'
+}
+
 function Resolve-DesktopOssHost {
 	param(
 		[Parameter(Mandatory)][ValidateSet("win-x64", "win-arm64", "linux-arm64", "linux-x64", "osx-arm64", "osx-x64")][string]$RuntimeIdentifier,
@@ -177,8 +181,8 @@ function Resolve-DesktopOssHost {
 		-not [string]::IsNullOrEmpty($uri.UserInfo) -or -not [string]::IsNullOrEmpty($uri.Query) -or -not [string]::IsNullOrEmpty($uri.Fragment)) {
 		throw "升级基础地址无效，请在打包配置中填写不包含账号、查询参数或片段的 HTTP/HTTPS 地址。"
 	}
-	if ($uri.AbsolutePath.TrimEnd('/').Split('/')[-1] -cin @('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64', 'osx-x64', 'osx-arm64')) {
-		throw "升级基础地址不能包含平台和架构后缀。"
+	if (Test-DesktopUpdateSuffix $uri) {
+		throw "升级基础地址不能包含平台目录或清单文件名。"
 	}
 	return $baseAddress.TrimEnd('/') + "/" + $RuntimeIdentifier
 }
@@ -210,7 +214,7 @@ function Confirm-DesktopOssHost {
 		$address = $null
 		if (![uri]::TryCreate([string]$nodes[0].value, [UriKind]::Absolute, [ref]$address) -or
 			$address.Scheme -notin 'http','https' -or !$address.Host -or $address.UserInfo -or $address.Query -or $address.Fragment -or
-			$address.AbsolutePath.TrimEnd('/') -match '/(win|osx|linux)-(arm64|x64)$') { throw 'WarrenqF1Update 不是有效的升级基础地址。' }
+			(Test-DesktopUpdateSuffix $address)) { throw 'WarrenqF1Update 不是有效的升级基础地址。' }
 		$expected = $address.AbsoluteUri.TrimEnd('/') + '/' + $RuntimeIdentifier
 		$actual = [uri]::new($configured, [UriKind]::Absolute)
 		if ($actual.UserInfo -or $actual.Query -or $actual.Fragment) { throw 'OssHost 地址无效。' }
