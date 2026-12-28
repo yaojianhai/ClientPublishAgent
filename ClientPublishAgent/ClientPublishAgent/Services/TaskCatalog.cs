@@ -22,7 +22,7 @@ public interface ITaskPlugin
 public static class TaskCatalog
 {
     public static string UpgradeUploadPath(bool beta, string runtime) =>
-        $"Release_local/WarrenqF1/Updates/{(beta ? "Beta/" : "")}{runtime}/yyyyMM.dd.NNN/";
+        $"Release_local/WarrenqF1{(beta ? "-Beta" : "")}/Updates/{runtime}/yyyyMM.dd.NNN/";
 
     public static NativeHost Host => OperatingSystem.IsWindows() ? NativeHost.Windows :
         OperatingSystem.IsMacOS() ? NativeHost.MacOS : NativeHost.Linux;

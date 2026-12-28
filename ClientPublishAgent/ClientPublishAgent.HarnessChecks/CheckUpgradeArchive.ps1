@@ -35,7 +35,7 @@ function xcrun {
 '@
 	function Test-Exchange($Params, $Responses, $Build = '202612.25.000', $ExpectedError = '') {
 		$shell = [PowerShell]::Create()
-		$destination = "Release_local/WarrenqF1/Updates/$folder$rid"
+		$destination = "Release_local/$project/Updates/$rid"
 		$storage = "/artifactory/api/storage/$destination"
 		$payload = "/artifactory/$destination/$Build/$rid-1.0.3.zip"
 		try {
@@ -105,7 +105,6 @@ function xcrun {
 	}
 
 	foreach ($channel in 'stable','beta') {
-	$folder = if ($channel -eq 'beta') { 'Beta/' } else { '' }
 	$project = if ($channel -eq 'beta') { 'WarrenqF1-Beta' } else { 'WarrenqF1' }
 	foreach ($rid in 'win-x64','win-arm64','linux-arm64','linux-x64','osx-arm64','osx-x64') {
 		$target = Join-Path $root "$project/$rid"
@@ -150,7 +149,7 @@ function xcrun {
 		$retry = @{RootDirectory=$target; RuntimeIdentifier=$rid; Retry=$true}
 		[IO.File]::WriteAllText($clock, '202612.25')
 		if ($rid -eq 'win-x64') {
-			Test-Exchange $params @('list','reserve',404,403) '202612.25.010' 'HTTP 403'
+			Test-Exchange $params @('list','reserve',404,403) '202612.25.010' "HTTP 403.*Release_local/$project/Updates/$rid/"
 			if ((Get-Content $pending -Raw | ConvertFrom-Json).UploadBuild -cne '202612.25.010') { throw '未保存补传编号' }
 			# 错误复制了另一渠道的完整任务（含正确摘要），仍应在请求仓库之前拒绝。
 			$wrongRoot = Join-Path $root "other/$rid"
@@ -169,6 +168,7 @@ function xcrun {
 				catch { if ($_ -notmatch '发布渠道与 stable 不一致') { throw } }
 			} else {
 				# 旧版正式记录没有 Beta 字段，仍能沿用原构建号补传。
+				$copy.PSObject.Properties.Remove('UploadDestination')
 				$copy | ConvertTo-Json | Set-Content -LiteralPath $pending
 			}
 			$time = (Get-Item $zip).LastWriteTimeUtc
@@ -179,6 +179,12 @@ function xcrun {
 			Test-Exchange $params @('missing','conflict','missing','reserve',404,201) '202612.25.001'
 		} elseif ($rid -eq 'linux-arm64') {
 			Test-Exchange $params @('denied') -ExpectedError 'HTTP 403'
+			if ($channel -eq 'beta') {
+				# 旧目录的待上传编号不适用于新项目，补传时从新目录重新查询分配。
+				$legacy = Get-Content -LiteralPath $pending -Raw | ConvertFrom-Json
+				$legacy | Add-Member -NotePropertyName UploadBuild -NotePropertyValue '202612.24.007'
+				$legacy | ConvertTo-Json | Set-Content -LiteralPath $pending
+			}
 			Test-Exchange $retry @('limit') -ExpectedError '编号已用完'
 			Test-Exchange $retry @('yesterday','reserve',404,201)
 		} else { Test-Exchange $params @('missing','reserve',404,201) }

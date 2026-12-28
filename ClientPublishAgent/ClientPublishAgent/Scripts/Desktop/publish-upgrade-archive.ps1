@@ -179,7 +179,9 @@ function Get-UpgradeFolder($Client, $Uri) {
 
 function Resolve-UpgradeBuild($Client, $Storage, $Destination, $FileName) {
 	$day = Get-UpgradeBuildDay
-	if ($state.UploadBuild) {
+	# 旧测试版的编号属于原目录，迁移到独立项目后必须重新分配。旧正式版编号仍可复用。
+	$sameDestination = $state.UploadDestination -ceq $Destination -or (!$state.UploadDestination -and !$state.Beta)
+	if ($state.UploadBuild -and $sameDestination) {
 		$previous = [string]$state.UploadBuild
 		if ($previous -cnotmatch '\A[0-9]{6}\.[0-9]{2}\.[0-9]{3}\z') { throw '补传记录中的制品目录编号无效。' }
 		# 断网或跨天补传仍用原目录，交给后续 HEAD 核对已上传的同名 ZIP。
@@ -217,6 +219,7 @@ function Resolve-UpgradeBuild($Client, $Storage, $Destination, $FileName) {
 		} finally { $create.Dispose() }
 		# 发送 ZIP 前持久化编号。重试只从受信任的固定仓库地址与此编号拼接目标。
 		Add-Member -InputObject $state -NotePropertyName UploadBuild -NotePropertyValue $build -Force
+		Add-Member -InputObject $state -NotePropertyName UploadDestination -NotePropertyValue $Destination -Force
 		Save-UploadState
 		return $build
 	}
@@ -225,9 +228,9 @@ function Resolve-UpgradeBuild($Client, $Storage, $Destination, $FileName) {
 
 function Send-UpgradeArchive($Path, $Hash) {
 	Write-Host '[阶段] 上传升级包'
-	$channel = if ($state.Beta) { 'Beta/' } else { '' }
+	$project = if ($state.Beta) { 'WarrenqF1-Beta' } else { 'WarrenqF1' }
 	$base = 'https://repo.gildata.com:443/artifactory'
-	$repoPath = "Release_local/WarrenqF1/Updates/$channel$RuntimeIdentifier"
+	$repoPath = "Release_local/$project/Updates/$RuntimeIdentifier"
 	$destination = "$base/$repoPath"
 	$storage = "$base/api/storage/$repoPath"
 	$fileName = [IO.Path]::GetFileName($Path)
@@ -288,7 +291,7 @@ function Send-UpgradeArchive($Path, $Hash) {
 					return
 				}
 				if ($status -notin 408,409,412,429,500,502,503,504) {
-					throw "Artifactory 上传失败 HTTP $status，请检查 Release_local/WarrenqF1/Updates/ 写入权限和同名制品。"
+					throw "Artifactory 上传失败 HTTP $status，请检查 $repoPath/ 写入权限和同名制品。"
 				}
 			} catch [Net.Http.HttpRequestException], [OperationCanceledException] {
 				$status = '网络异常或超时'

@@ -52,9 +52,10 @@
                     <CheckBox x:Name="BetaReleaseInput" Content="发布 Warrenq F1 beta" IsChecked="{Binding IsBeta, Mode=TwoWay}"
                               ToolTip.Tip="测试版使用同级的 -Beta 目录。手工打包和 Agent 最新版打包共用此选项。" />
                     <ComboBox ItemsSource="{Binding ReleaseTypes}" SelectedItem="{Binding SelectedReleaseType}" HorizontalAlignment="Stretch" />
-                    <TextBlock IsVisible="{Binding IsBeta}" Text="beta 使用独立升级基线和制品目录，连接测试环境时自动升级，连接上海站时跳过。" TextWrapping="Wrap" FontSize="13" />
+                    <TextBlock IsVisible="{Binding IsBeta}" Text="beta 使用独立升级基线和制品目录，连接测试环境时自动升级，连接上海站时跳过。" TextWrapping="Wrap" FontSize="13"
+                               ToolTip.Tip="{Binding UploadHint}" />
                     <TextBlock IsVisible="{Binding !IsBeta}" Text="生成升级包后自动压缩并上传至 Artifactory。" FontSize="13" Opacity="0.8"
-                               ToolTip.Tip="Release_local/WarrenqF1/Updates/系统架构/yyyyMM.dd.NNN/ · 使用 ARTIFACTORY_API_TOKEN。首次建立基线和仅生成安装包时跳过。" />
+                               ToolTip.Tip="{Binding UploadHint}" />
                     <CheckBox IsChecked="{Binding PublishAot}" Content="使用 Native AOT 发布（默认开启）" />
                     <TextBlock Text="Developer ID Application 签名身份（必填）" FontWeight="SemiBold" IsVisible="{Binding IsMacOSSelected}" />
                     <TextBox Text="{Binding SigningIdentity}" PlaceholderText="Developer ID Application: 团队名称 (TEAMID)" IsVisible="{Binding IsMacOSSelected}" />

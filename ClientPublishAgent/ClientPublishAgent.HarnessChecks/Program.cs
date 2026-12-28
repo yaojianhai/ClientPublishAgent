@@ -419,9 +419,13 @@ finally
                                 manual.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "打开目录") && Equals(b.Tag, betaRoot)),
                                 "manual beta switch changes both output paths and the open-directory target");
                             environment.SetCurrentValue(CheckBox.IsCheckedProperty, true);
-                            Check(manualModel.X64.OutputPath == betaRoot, "dependency selection must not change the release channel");
+                            Check(manualModel.X64.OutputPath == betaRoot &&
+                                manualModel.UploadHint.StartsWith("Release_local/WarrenqF1-Beta/Updates/win-x64/yyyyMM.dd.NNN/", StringComparison.Ordinal),
+                                "dependency selection must not change the release channel");
                             betaRelease.SetCurrentValue(CheckBox.IsCheckedProperty, false);
-                            Check(manualModel.X64.OutputPath == stable && manualModel.UseProductionArtifacts, "stable path restored independently");
+                            Check(manualModel.X64.OutputPath == stable && manualModel.UseProductionArtifacts &&
+                                manualModel.UploadHint.StartsWith("Release_local/WarrenqF1/Updates/win-x64/yyyyMM.dd.NNN/", StringComparison.Ordinal),
+                                "stable path restored independently");
                             environment.SetCurrentValue(CheckBox.IsCheckedProperty, false);
                             var openClaw = manual.FindControl<CheckBox>("RefreshOpenClawInput")!;
                             var nodeModules = manual.FindControl<CheckBox>("RefreshNodeModulesInput")!;
@@ -710,13 +714,15 @@ finally
         Directory.CreateDirectory(win);
         Directory.CreateDirectory(source);
         var originals = Path.Combine(AppContext.BaseDirectory, "Scripts", "Desktop");
-        foreach (var file in new[] { "publish-openclaw.ps1", "prepare-desktop-batch.ps1", "win-package/publish-upgrade-package-win-x64.ps1" })
+        foreach (var file in new[] { "publish-openclaw.ps1", "publish-root-config.ps1", "prepare-desktop-batch.ps1", "win-package/publish-upgrade-package-win-x64.ps1" })
             File.Copy(Path.Combine(originals, file), Path.Combine(scripts, file));
         await File.WriteAllTextAsync(Path.Combine(win, "publish-config.json"), JsonSerializer.Serialize(new { RootDirectory = output }), token);
         File.Copy(Path.Combine(originals, "win-package", "publish-config.ps1"), Path.Combine(win, "publish-config.ps1"));
         await File.WriteAllTextAsync(Path.Combine(win, "release-windows.ps1"), "function Assert-WindowsRelease {}", token);
         await File.WriteAllTextAsync(Path.Combine(scripts, "backup-staging-release.ps1"), "function Backup-StagingRelease {}", token);
-        await File.WriteAllTextAsync(Path.Combine(scripts, "publish-root-config.ps1"), """
+        // 保留实际的发布渠道和目录校验，仅替换测试中的源码拉取。
+        await File.AppendAllTextAsync(Path.Combine(scripts, "publish-root-config.ps1"), """
+
             function Sync-DesktopSource($SourceDirectory) {
                 Add-Content (Join-Path $SourceDirectory 'runs') 'pull'
                 if (Test-Path (Join-Path $SourceDirectory 'fail')) { throw 'pull failed' }
@@ -783,7 +789,7 @@ finally
             Directory.CreateDirectory(Path.Combine(beta.OutputRoot, "back_1.0.3"));
             Check(PackagingVersionReader.GetBetaVersions(beta.OutputRoot) == ("1.0.3", "1.0.4"), "beta 按自己的备份递增版本");
             var betaBaseline = Directory.CreateDirectory(Path.Combine(beta.OutputRoot, "OldRelease"));
-            File.WriteAllText(Path.Combine(betaBaseline.FullName, "generalupdate.manifest.json"), """{"clientVersion":"1.0.3"}""");
+            File.WriteAllText(Path.Combine(betaBaseline.FullName, "generalupdate.manifest.json"), """{"clientVersion":"1.0.3","channel":"beta"}""");
             foreach (var kind in new[] { "upgrade", "upgrade-installer" })
             {
                 var combined = plugin.Prepare(request with { PackageType = kind, CurrentVersion = "1.0.3", NextVersion = "1.0.4" });
@@ -1058,7 +1064,8 @@ finally
         model.EnqueueTool("publish_latest_desktop_packages", new { });
         approval = (await workspace.SendAsync("发布测试版", cancellationToken: token)).Approvals.Single();
         Check(approval.Details.Contains(betaRoot) && approval.Details.Contains("当前版本：2.3.4") &&
-            approval.Details.Contains("Updates/Beta/win-x64/yyyyMM.dd.NNN/") && !approval.Details.Contains("https://example.test/updates"),
+            approval.Details.Contains("https://repo.gildata.com:443/artifactory/Release_local/WarrenqF1-Beta/Updates/win-x64/yyyyMM.dd.NNN/") &&
+            !approval.Details.Contains("Release_local/WarrenqF1/") && !approval.Details.Contains("https://example.test/updates"),
             "agent uses the beta channel's folder, version and upload target");
         model.EnqueueText("done");
         await workspace.DecideAsync(approval.Id, true, cancellationToken: token);

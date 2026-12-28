@@ -92,6 +92,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(SelectedArchitecture));
         OnPropertyChanged(nameof(HasSelection));
         OnPropertyChanged(nameof(IsBatch));
+        OnPropertyChanged(nameof(UploadHint));
         OnPropertyChanged(nameof(RunLabel));
     }
 
@@ -101,7 +102,8 @@ public partial class MainViewModel : ViewModelBase
         get => _selectedReleaseType;
         set => SetProperty(ref _selectedReleaseType, value);
     }
-    [ObservableProperty] public partial bool IsBeta { get; set; }
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(UploadHint))]
+    public partial bool IsBeta { get; set; }
     partial void OnIsBetaChanged(bool value)
     {
         CanRetry = false;
@@ -115,6 +117,7 @@ public partial class MainViewModel : ViewModelBase
     }
     public string UpdateRepository(ManualPackageTarget? target = null) =>
         TaskCatalog.UpgradeUploadPath(IsBeta, target is null && IsBatch ? "<系统架构>" : GetPluginSelection(target ?? Primary).Runtime);
+    public string UploadHint => $"{UpdateRepository()} · 使用 ARTIFACTORY_API_TOKEN。首次建立基线和仅生成安装包时跳过。";
     public string CurrentVersion => Primary.CurrentVersion;
     public string NextVersion => Primary.NextVersion;
     [ObservableProperty] public partial string SigningIdentity { get; set; } = Environment.GetEnvironmentVariable("APPLE_SIGNING_IDENTITY") ?? "";
