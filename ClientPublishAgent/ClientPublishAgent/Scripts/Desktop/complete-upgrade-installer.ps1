@@ -11,6 +11,8 @@ $next = $State.Next
 $current = $State.Current
 $settings = $State.Installer
 $beta = [bool]$State.Beta
+. (Join-Path $PSScriptRoot 'publish-root-config.ps1')
+Assert-DesktopPublishRoot $RootDirectory $RuntimeIdentifier -Beta:$beta -Archive
 
 if ($RuntimeIdentifier -like 'osx-*') {
 	Write-Host '[阶段] 输出 macOS 安装包'

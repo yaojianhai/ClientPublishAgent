@@ -68,10 +68,7 @@ function New-DeliveryManifest($History, $Record, $Files) {
 		foreach ($file in $manifest.mainAppName, ('update/' + $manifest.updateAppName), 'update-settings.json') {
 			Assert-UpgradeFile (Join-Path $source $file)
 		}
-		$settings = [IO.File]::ReadAllText((Join-Path $source 'update-settings.json')) | ConvertFrom-Json
-		if (($settings.Channel -eq 'beta') -ne [bool]$state.Beta -or ($manifest.channel -eq 'beta') -ne [bool]$state.Beta) {
-			throw '升级基线与发布渠道不一致，已停止归档。'
-		}
+		Assert-DesktopReleaseChannel $source -Beta:([bool]$state.Beta)
 		$name = "full_v$NextVersion.zip"
 		$path = Join-Path $directory $name
 		$tempZip = "$path.$([guid]::NewGuid().ToString('N')).tmp"
@@ -336,10 +333,9 @@ try {
 		$state = [pscustomobject]@{ Current=$CurrentVersion; Next=$NextVersion; Format='plan-v2'; Hash=''; Installer=$Installer; Beta=$Beta.IsPresent }
 	}
 	# 补传与补做使用原发布渠道。旧版正式记录没有 Beta 字段。
-	if ($state.Beta) {
-		. (Join-Path $PSScriptRoot 'publish-root-config.ps1')
-		Assert-BetaPublishRoot $RootDirectory $RuntimeIdentifier
-	}
+	. (Join-Path $PSScriptRoot 'publish-root-config.ps1')
+	if ($state.PSObject.Properties['Beta'] -and $state.Beta -isnot [bool]) { throw '发布记录渠道字段无效。' }
+	Assert-DesktopPublishRoot $RootDirectory $RuntimeIdentifier -Beta:([bool]$state.Beta) -Archive
 	foreach ($version in $CurrentVersion, $NextVersion) {
 		if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw "升级版本号无效：$version" }
 	}
@@ -359,6 +355,19 @@ try {
 	} else {
 		Assert-UpgradeFile $archive
 		if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $state.Hash) { throw "待上传 ZIP 已改变：$archive" }
+	}
+	if ($Retry) {
+		# 重试可能来自人工复制的目录，须核对已封存清单，不能只信任务记录。
+		$zip = [IO.Compression.ZipFile]::OpenRead($archive)
+		try {
+			$feed = if ($mac) { 'mac_app_update.json' } else { 'oss_config.json' }
+			$entry = $zip.GetEntry($feed)
+			if (!$entry -or !$entry.Length -or $entry.Length -gt 8MB) { throw '升级归档缺少有效清单。' }
+			$reader = [IO.StreamReader]::new($entry.Open())
+			try { $records = @($reader.ReadToEnd() | ConvertFrom-Json -ErrorAction Stop) } finally { $reader.Dispose() }
+			if (!$records.Count) { throw '升级归档的清单为空。' }
+			foreach ($record in $records) { Assert-DesktopRecordChannel $record $archive -Beta:([bool]$state.Beta) }
+		} finally { $zip.Dispose() }
 	}
 	if (-not $uploaded) {
 		Send-UpgradeArchive $archive $state.Hash

@@ -58,6 +58,40 @@ function Assert-BetaPublishRoot([string]$Root, [string]$Runtime) {
 	}
 }
 
+# 旧正式版本清单没有渠道字段。beta 必须显式标记，不能靠改目录名切换基线。
+function Assert-DesktopRecordChannel($Record, [string]$Path, [switch]$Beta) {
+	$channel = $Record.PSObject.Properties['Channel']
+	if (!$Beta -and !$channel) { return }
+	$expected = if ($Beta) { 'beta' } else { 'stable' }
+	if ($channel.Value -isnot [string] -or $channel.Value -ine $expected) {
+		throw "发布渠道与 $expected 不一致，请检查 $Path。"
+	}
+}
+
+function Assert-DesktopReleaseChannel([string]$Directory, [switch]$Beta) {
+	foreach ($name in 'generalupdate.manifest.json', 'update-settings.json') {
+		$path = Join-Path $Directory $name
+		if (![IO.File]::Exists($path)) { continue }
+		$record = [IO.File]::ReadAllText($path) | ConvertFrom-Json -ErrorAction Stop
+		Assert-DesktopRecordChannel $record $path -Beta:$Beta
+	}
+}
+
+function Assert-DesktopPublishRoot([string]$Root, [string]$Runtime, [switch]$Beta, [switch]$Archive) {
+	$directory = [IO.DirectoryInfo]::new($Root)
+	if ($Beta) { Assert-BetaPublishRoot $Root $Runtime }
+	elseif ($directory.Name -like '*-Beta' -or ($directory.Name -match '^(win|linux|osx)-(x64|arm64)$' -and $directory.Parent.Name -like '*-Beta')) {
+		throw "正式版不能使用测试版发布目录：$Root"
+	}
+	# 补传、补做只依赖原归档。正常发布在清理暂存或覆盖基线之前检查已有文件。
+	if (!$Archive) {
+		foreach ($name in 'OldRelease','StagingRelease') {
+			$path = Join-Path $Root $name
+			if ([IO.Directory]::Exists($path)) { Assert-DesktopReleaseChannel $path -Beta:$Beta }
+		}
+	}
+}
+
 function Assert-BetaSettings([string]$Stage) {
 	$config = Get-Content -LiteralPath (Join-Path $Stage 'update-settings.json') -Raw | ConvertFrom-Json -ErrorAction Stop
 	if ($config.Channel -cne 'beta' -or $config.Enabled -isnot [bool] -or !$config.Enabled -or

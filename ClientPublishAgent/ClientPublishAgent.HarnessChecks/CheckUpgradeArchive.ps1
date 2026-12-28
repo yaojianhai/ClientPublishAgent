@@ -152,6 +152,25 @@ function xcrun {
 		if ($rid -eq 'win-x64') {
 			Test-Exchange $params @('list','reserve',404,403) '202612.25.010' 'HTTP 403'
 			if ((Get-Content $pending -Raw | ConvertFrom-Json).UploadBuild -cne '202612.25.010') { throw '未保存补传编号' }
+			# 错误复制了另一渠道的完整任务（含正确摘要），仍应在请求仓库之前拒绝。
+			$wrongRoot = Join-Path $root "other/$rid"
+			$wrong = [IO.Directory]::CreateDirectory((Join-Path $wrongRoot 'OutputPatchPackage')).FullName
+			$copy = Get-Content -LiteralPath $pending -Raw | ConvertFrom-Json
+			Copy-Item -LiteralPath $zip -Destination $wrong -Force
+			$wrongState = Join-Path $wrong ".$rid.upload.json"
+			$copy.Beta = 'false'
+			$copy | ConvertTo-Json | Set-Content -LiteralPath $wrongState
+			try { & $script -RootDirectory $wrongRoot -RuntimeIdentifier $rid -Retry; throw '接受了非布尔渠道。' }
+			catch { if ($_ -notmatch '渠道字段无效') { throw } }
+			$copy.PSObject.Properties.Remove('Beta')
+			if ($channel -eq 'beta') {
+				$copy | ConvertTo-Json | Set-Content -LiteralPath $wrongState
+				try { & $script -RootDirectory $wrongRoot -RuntimeIdentifier $rid -Retry; throw '错把测试归档补传到正式渠道。' }
+				catch { if ($_ -notmatch '发布渠道与 stable 不一致') { throw } }
+			} else {
+				# 旧版正式记录没有 Beta 字段，仍能沿用原构建号补传。
+				$copy | ConvertTo-Json | Set-Content -LiteralPath $pending
+			}
 			$time = (Get-Item $zip).LastWriteTimeUtc
 			[IO.File]::WriteAllText($clock, '202612.26')
 			Test-Exchange $retry @('empty',404,503,'uploaded',200) '202612.25.010'

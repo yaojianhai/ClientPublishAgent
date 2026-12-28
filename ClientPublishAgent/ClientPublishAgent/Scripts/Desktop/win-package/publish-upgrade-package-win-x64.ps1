@@ -26,10 +26,9 @@ $publishScript = Join-Path $PSScriptRoot "publish-win-x64.ps1"
 $upgradeScript = Join-Path $PSScriptRoot "upgrade-win-x64.ps1"
 . (Join-Path $PSScriptRoot "release-windows.ps1")
 if (-not $RootDirectory) { $RootDirectory = Get-WindowsPublishRootDirectory -RuntimeIdentifier $RuntimeIdentifier }
-if ($Beta) {
-	. (Join-Path (Split-Path $PSScriptRoot) 'publish-root-config.ps1')
-	$RootDirectory = Get-BetaPublishRoot $RootDirectory $RuntimeIdentifier
-}
+. (Join-Path (Split-Path $PSScriptRoot) 'publish-root-config.ps1')
+if ($Beta) { $RootDirectory = Get-BetaPublishRoot $RootDirectory $RuntimeIdentifier }
+Assert-DesktopPublishRoot $RootDirectory $RuntimeIdentifier -Beta:$Beta
 $stagingDirectory = Join-Path $RootDirectory "StagingRelease"
 
 $publishParameters = @{ PublishAot = $publishAotEnabled; RuntimeIdentifier = $RuntimeIdentifier; RootDirectory = $RootDirectory; SourceDirectory = $SourceDirectory }
@@ -48,6 +47,7 @@ try {
 	$checkpoint = Join-Path $RootDirectory '.windows-retry.json'
 	$reuse = $false
 	$options = "$RuntimeIdentifier|$CurrentVersion|$NextVersion|$PublishAot|$PackageType|$SourceDirectory"
+	if ($Beta) { $options += '|beta' }
 	if ($ResumeFailed -and [IO.File]::Exists($checkpoint) -and $RefreshOpenClaw -ne 'true' -and $RefreshNodeModules -ne 'true') {
 		Write-Host '[阶段] 校验上次编译结果'
 		$reuse = Test-WindowsRetry $checkpoint $options $SourceDirectory $stagingDirectory $ArtifactEnvironment

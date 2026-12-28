@@ -51,6 +51,7 @@ if ($Beta) {
 	$BundleIdentifier = 'com.gildata.warrenqf1.beta'
 	$dmgPrefix = 'WarrenqF1-beta'
 }
+Assert-DesktopPublishRoot $rootDirectory $runtimeIdentifierForRoot -Beta:$Beta
 $publishParameters = @{ RootDirectory = $rootDirectory }
 if ($Beta) { $publishParameters.Beta = $true }
 $publishParameters.PublishAot = $publishAotEnabled

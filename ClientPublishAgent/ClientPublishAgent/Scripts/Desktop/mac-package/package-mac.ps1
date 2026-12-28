@@ -389,6 +389,8 @@ if (-not (Test-Path -LiteralPath $PublishDirectory -PathType Container)) {
 	}
 	throw "未找到 macOS 发布目录：$PublishDirectory"
 }
+Assert-DesktopPublishRoot $RootDirectory $RuntimeIdentifier -Beta:$Beta -Archive
+Assert-DesktopReleaseChannel $PublishDirectory -Beta:$Beta
 if ($Beta) { $iconFile = Join-Path $PublishDirectory "warrenq.icns" }
 else { $iconFile = Join-Path $PSScriptRoot "warrenq.icns" }
 if (-not (Test-Path -LiteralPath $iconFile -PathType Leaf)) {

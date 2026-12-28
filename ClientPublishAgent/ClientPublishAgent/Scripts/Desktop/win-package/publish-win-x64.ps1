@@ -38,7 +38,7 @@ if (Test-Path -LiteralPath (Join-Path $targetNodeDirectory 'node.exe') -PathType
 }
 $scriptsDirectory = Split-Path -Parent $PSScriptRoot
 . (Join-Path $scriptsDirectory "publish-root-config.ps1")
-if ($Beta) { Assert-BetaPublishRoot $rootDirectory $RuntimeIdentifier }
+Assert-DesktopPublishRoot $rootDirectory $RuntimeIdentifier -Beta:$Beta
 if (-not $PreparedArtifactDirectory) { Sync-DesktopSource -SourceDirectory $srcDirectory }
 . (Join-Path $scriptsDirectory "publish-openclaw.ps1")
 . (Join-Path $scriptsDirectory "copy-office.ps1")

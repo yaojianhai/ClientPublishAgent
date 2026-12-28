@@ -75,6 +75,7 @@ function Assert-WindowsRelease {
 	if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "升级基线不是普通目录：$old" }
 	$manifest = Join-Path $old 'generalupdate.manifest.json'
 	if (-not [IO.File]::Exists($manifest)) { throw "旧版本缺少清单，无法确认升级基线：$manifest" }
+	Assert-DesktopReleaseChannel $old -Beta:$Beta
 	$actual = ([IO.File]::ReadAllText($manifest) | ConvertFrom-Json).clientVersion
 	if ($actual -ne $Current) { throw "升级基线版本为 $actual，与填写的当前版本 $Current 不一致。请核对 OldRelease。" }
 	if ($Next -eq $Current) { throw '已有升级基线，生成升级包时目标版本必须高于当前版本。' }
@@ -98,6 +99,8 @@ function Complete-WindowsRelease {
 	param($Root, $Current, $Next, $Kind, [bool]$Backup, $HostUrl, [ref]$GeneratedDelta, [string]$InstallerSource, [switch]$Beta)
 	Assert-WindowsRelease $Root $Current $Next $Kind $Backup -Beta:$Beta
 	$stage = if ($Kind -eq 'installer' -and $InstallerSource) { $InstallerSource } else { Join-Path $Root 'StagingRelease' }
+	Assert-DesktopReleaseChannel $stage -Beta:$Beta
+	if ($Beta) { Assert-BetaSettings $stage }
 	$old = Join-Path $Root 'OldRelease'
 	$patches = Join-Path $Root 'OutputPatchPackage'
 	$work = Join-Path $Root ('.release-' + [guid]::NewGuid().ToString('N'))

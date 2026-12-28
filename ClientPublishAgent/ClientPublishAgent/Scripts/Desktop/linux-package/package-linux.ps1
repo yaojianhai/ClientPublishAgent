@@ -36,6 +36,8 @@ $publishDirectoryPrefix = $PublishDirectory.TrimEnd([System.IO.Path]::DirectoryS
 if ($OutputDirectory -eq $PublishDirectory -or $OutputDirectory.StartsWith($publishDirectoryPrefix, [System.StringComparison]::Ordinal)) {
 	throw "安装包输出目录不能位于发布目录内：$OutputDirectory"
 }
+Assert-DesktopPublishRoot $RootDirectory $RuntimeIdentifier -Beta:$Beta -Archive
+Assert-DesktopReleaseChannel $PublishDirectory -Beta:$Beta
 if ($Beta) { $iconFile = Join-Path $PublishDirectory "warrenq.png" }
 else { $iconFile = Join-Path $srcDirectory "WarrenqF1/Assets/Images/Logos/warrenq.png" }
 if (-not (Test-Path -LiteralPath $iconFile -PathType Leaf)) { throw "未找到 Linux 应用图标：$iconFile" }

@@ -28,7 +28,7 @@ $srcDirectory = if ([string]::IsNullOrWhiteSpace($SourceDirectory)) { Join-Path 
 $repoRoot = Split-Path -Parent $srcDirectory
 if (-not $PreparedArtifactDirectory) { Sync-DesktopSource -SourceDirectory $srcDirectory }
 $rootDirectory = if ([string]::IsNullOrWhiteSpace($RootDirectory)) { Resolve-DesktopPublishRootDirectory -RuntimeIdentifier $RuntimeIdentifier -RepositoryRoot $repoRoot } else { $RootDirectory }
-if ($Beta) { Assert-BetaPublishRoot $rootDirectory $RuntimeIdentifier }
+Assert-DesktopPublishRoot $rootDirectory $RuntimeIdentifier -Beta:$Beta
 $publishDirectory = Join-Path $rootDirectory "StagingRelease"
 $updaterDirectory = Join-Path $publishDirectory "update"
 $engineDirectory = Join-Path $publishDirectory "WarrenqAIEngine"

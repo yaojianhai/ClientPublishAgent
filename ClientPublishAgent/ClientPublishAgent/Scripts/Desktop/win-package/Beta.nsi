@@ -52,7 +52,10 @@ VIAddVersionKey /LANG=2052 "LegalCopyright" "GILDATA, Inc."
     ready:
 !macroend
 
+!include "${SCRIPTDIR}\InstallGuard.nsh"
+
 Function CheckBetaDirectory
+    Call CheckInstallSeparation
     ClearErrors
     CreateDirectory "$INSTDIR"
     IfErrors denied

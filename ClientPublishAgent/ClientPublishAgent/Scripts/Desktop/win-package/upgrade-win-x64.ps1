@@ -19,8 +19,8 @@ if (!$Beta) { $OssHost = Resolve-DesktopOssHost -RuntimeIdentifier $RuntimeIdent
 # 必须与 publish-win-x64.ps1 和安装包脚本使用同一发布根目录。
 $rootDirectory = if ([string]::IsNullOrWhiteSpace($RootDirectory)) { Get-WindowsPublishRootDirectory -RuntimeIdentifier $RuntimeIdentifier } else { [System.IO.Path]::GetFullPath($RootDirectory) }
 $stagingDirectory = Join-Path $rootDirectory "StagingRelease"
+Assert-DesktopPublishRoot $rootDirectory $RuntimeIdentifier -Beta:$Beta
 if ($Beta) {
-	Assert-BetaPublishRoot $rootDirectory $RuntimeIdentifier
 	Assert-BetaSettings $stagingDirectory
 	if ($PackageType -ne 'installer' -and [IO.File]::Exists((Join-Path $rootDirectory 'OldRelease/generalupdate.manifest.json'))) {
 		Assert-BetaSettings (Join-Path $rootDirectory 'OldRelease')

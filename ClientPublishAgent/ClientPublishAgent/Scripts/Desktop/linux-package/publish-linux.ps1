@@ -29,7 +29,7 @@ if (-not $PreparedArtifactDirectory) { Sync-DesktopSource -SourceDirectory $srcD
 $env:DOTNET_ROOT = Join-Path $HOME "dotnet"
 $env:PATH = "$env:DOTNET_ROOT$([System.IO.Path]::PathSeparator)$env:PATH"
 $artifactsDirectory = Join-Path $rootDirectory "artifacts"
-if ($Beta) { Assert-BetaPublishRoot $rootDirectory $RuntimeIdentifier }
+Assert-DesktopPublishRoot $rootDirectory $RuntimeIdentifier -Beta:$Beta
 $publishDirectory = Join-Path $rootDirectory "StagingRelease"
 $updaterDirectory = Join-Path $publishDirectory "update"
 $engineDirectory = Join-Path $publishDirectory "WarrenqAIEngine"

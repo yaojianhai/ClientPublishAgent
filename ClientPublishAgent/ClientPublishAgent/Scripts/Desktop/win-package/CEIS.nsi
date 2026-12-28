@@ -354,7 +354,10 @@ Function Page.3
 FunctionEnd
 Function Page.4
 FunctionEnd
+!include "${SCRIPTDIR}\InstallGuard.nsh"
+
 Section MainSetup
+    Call CheckInstallSeparation
     nsisSlideshow::Show /NOUNLOAD /hwnd=$SlideParent /auto=$PLUGINSDIR\Slides.dat
     SetDetailsPrint none
     Sleep 500
@@ -407,12 +410,13 @@ Function RelGotoPage
 FunctionEnd
 Function onClickins
     ${NSD_GetText} $Txt_Browser  $R0
+    StrCpy $INSTDIR  $R0
+    Call CheckInstallSeparation
     ClearErrors
     CreateDirectory "$R0"
     IfErrors 0 +3
     MessageBox MB_ICONINFORMATION|MB_OK "无法创建安装目录：$R0"
     Return
-    StrCpy $INSTDIR  $R0
     StrCpy $R9 1
     Call RelGotoPage
     Abort

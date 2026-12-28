@@ -36,8 +36,8 @@ $shouldGenerateUpgradePackage = $nextVersionValue -gt $currentVersionValue
 
 $RootDirectory = [System.IO.Path]::GetFullPath($RootDirectory)
 $stagingDirectory = Join-Path $RootDirectory "StagingRelease"
+Assert-DesktopPublishRoot $RootDirectory $RuntimeIdentifier -Beta:$Beta
 if ($Beta) {
-	Assert-BetaPublishRoot $RootDirectory $RuntimeIdentifier
 	Assert-BetaSettings $stagingDirectory
 }
 $oldDirectory = Join-Path $RootDirectory "OldRelease"

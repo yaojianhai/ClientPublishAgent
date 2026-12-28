@@ -23,12 +23,45 @@ try {
 		foreach ($path in (Join-Path $root "WarrenqF1/$rid"), (Join-Path $root 'WarrenqF1'), "$expected/") {
 			if ((Get-BetaPublishRoot $path $rid) -cne $expected) { throw "测试版路径错误：$path" }
 		}
-		Assert-BetaPublishRoot $expected $rid
+		Assert-DesktopPublishRoot $expected $rid -Beta
+		Assert-DesktopPublishRoot (Join-Path $root "WarrenqF1/$rid") $rid
+		try { Assert-DesktopPublishRoot $expected $rid; throw "正式版使用了测试目录：$rid" }
+		catch { if ($_.Exception.Message -notlike '*正式版不能使用测试版发布目录*') { throw } }
 		try { Assert-BetaPublishRoot (Join-Path $root "WarrenqF1/$rid") $rid; throw "使用了正式目录：$rid" }
 		catch { if ($_.Exception.Message -notlike '*独立*') { throw } }
 	}
-	foreach ($name in 'publish-upgrade-package-win-x64.ps1','upgrade-win-x64.ps1','publish-config.ps1','release-windows.ps1','Beta.nsi','image') {
+	foreach ($name in 'publish-upgrade-package-win-x64.ps1','upgrade-win-x64.ps1','publish-config.ps1','release-windows.ps1','Beta.nsi','InstallGuard.nsh','image') {
 		Copy-Item -LiteralPath "$scripts/win-package/$name" -Destination $win -Recurse
+	}
+	# 只编译目录检查函数和一个无写操作的静默探针，不安装文件，不访问真实卸载注册表。
+	. "$win/release-windows.ps1"
+	$nsis = Resolve-WindowsNsis
+	$guard = [IO.File]::ReadAllText("$win/InstallGuard.nsh")
+	$guard = $guard.Replace('C:\GILDATA\WarrenqF1', "$root\reserved").Replace('$LOCALAPPDATA\Programs\GILDATA\WarrenqF1Beta', "$root\reserved")
+	$guard = $guard -replace '(?m)^\s*ReadRegStr [^\r\n]*', ('    StrCpy $$4 "' + $root + '\other"')
+	if ($guard -match 'ReadRegStr|WriteReg|FileOpen|SetOutPath') { throw '目录探针未隔离。' }
+	Set-Content -LiteralPath "$win/probe.nsh" -Value $guard -Encoding utf8BOM
+	$probe = @'
+RequestExecutionLevel user
+SilentInstall silent
+OutFile "guard.exe"
+!include "probe.nsh"
+Section
+    Call CheckInstallSeparation
+SectionEnd
+'@
+	[void][IO.Directory]::CreateDirectory("$root\existing")
+	[IO.File]::WriteAllText("$root\existing\WarrenqF1.Desktop.exe",'fixture')
+	foreach ($variant in 'stable','beta') {
+		Set-Content -LiteralPath "$win/guard.nsi" -Value $probe -Encoding utf8BOM
+		$flags = @('/V2')
+		if ($variant -eq 'beta') { $flags += '/DBETA_DIR=fixture' }
+		& $nsis @flags "$win/guard.nsi"
+		if ($LASTEXITCODE) { throw '无法编译目录检查探针。' }
+		foreach ($path in 'reserved','reserved\child','other','OTHER\child','existing\child') {
+			Invoke-InstallerProbe "$win\guard.exe" "/S /D=$root\$path" -ExpectFailure
+		}
+		Invoke-InstallerProbe "$win\guard.exe" "/S /D=$root\other-beta"
 	}
 	# 仅暂存目录提供图标，防止回归到安装脚本目录中的正式图标。
 	if (!$BetaIcon) { $BetaIcon = "$win/image/warrenq.ico" }
@@ -104,6 +137,25 @@ FunctionEnd
 	$manifest = Get-Content -LiteralPath "$beta/OldRelease/generalupdate.manifest.json" -Raw | ConvertFrom-Json
 	if ($manifest.clientVersion -ne '1.0.2' -or !(Test-Path "$beta/output/setup/1.0.2-beta.exe")) { throw 'beta 首次组合发布未创建独立升级基线和安装包。' }
 	if ($manifest.channel -cne 'beta') { throw 'beta 版本清单缺少渠道。' }
+	# 在手工包装及补做入口检查错配，拒绝时原清单和基线必须不变。
+	$probeRoot = Join-Path $root 'probe/win-x64'
+	$stage = [IO.Directory]::CreateDirectory((Join-Path $probeRoot 'StagingRelease')).FullName
+	$original = '{"clientVersion":"1.0.1"}'
+	[IO.File]::WriteAllText("$stage/generalupdate.manifest.json", $original)
+	Set-Content -LiteralPath "$stage/update-settings.json" -Value '{"Channel":"beta"}'
+	try {
+		& "$win/upgrade-win-x64.ps1" -RootDirectory $probeRoot -PackageType installer -CurrentVersion 1.0.1 -NextVersion 1.0.2
+		throw '正式安装包误用了测试版暂存文件。'
+	} catch { if ($_.Exception.Message -notlike '*发布渠道与 stable 不一致*') { throw } }
+	if ([IO.File]::ReadAllText("$stage/generalupdate.manifest.json") -cne $original) { throw '错误渠道破坏了现有清单。' }
+	Set-Content -LiteralPath "$stage/update-settings.json" -Value '{}'
+	Assert-DesktopPublishRoot $probeRoot 'win-x64'
+	Copy-Item -LiteralPath "$beta/OldRelease" -Destination "$probeRoot/OldRelease" -Recurse
+	try { Assert-DesktopPublishRoot $probeRoot 'win-x64'; throw '正式版接受了 beta 基线。' }
+	catch { if ($_.Exception.Message -notlike '*发布渠道与 stable 不一致*') { throw } }
+	[IO.File]::WriteAllText("$beta/OldRelease/generalupdate.manifest.json", $original)
+	try { Assert-DesktopPublishRoot $beta 'win-x64' -Beta; throw 'beta 接受了无渠道的正式基线。' }
+	catch { if ($_.Exception.Message -notlike '*发布渠道与 beta 不一致*') { throw } }
 	$files = @(Get-ChildItem -LiteralPath $stable -File -Recurse -Force)
 	if ($files.Count -ne 4 -or ($files | Where-Object { (Get-Content -LiteralPath $_.FullName) -cne 'stable' })) { throw '正式版文件被修改。' }
 	[void][IO.Directory]::CreateDirectory("$root/src/WarrenqF1/Configs")

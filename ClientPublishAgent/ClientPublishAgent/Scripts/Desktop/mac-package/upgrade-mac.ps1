@@ -57,8 +57,8 @@ $repoRoot = if ([string]::IsNullOrWhiteSpace($SourceDirectory)) { Split-Path -Pa
 $RootDirectory = if ([string]::IsNullOrWhiteSpace($RootDirectory)) { Resolve-DesktopPublishRootDirectory -RuntimeIdentifier $RuntimeIdentifier -RepositoryRoot $repoRoot } else { $RootDirectory }
 $stagingDirectory = Join-Path $RootDirectory "StagingRelease"
 $dmgPrefix = 'WarrenqF1'
+Assert-DesktopPublishRoot $RootDirectory $RuntimeIdentifier -Beta:$Beta
 if ($Beta) {
-	Assert-BetaPublishRoot $RootDirectory $RuntimeIdentifier
 	Assert-BetaSettings $stagingDirectory
 	$BundleIdentifier = 'com.gildata.warrenqf1.beta'
 	$dmgPrefix = 'WarrenqF1-beta'
