@@ -16,7 +16,7 @@ $ErrorActionPreference = "Stop"
 $configScript = Join-Path $PSScriptRoot "publish-config.ps1"
 . $configScript
 . (Join-Path (Split-Path -Parent $PSScriptRoot) "publish-root-config.ps1")
-$OssHost = Resolve-DesktopOssHost -RuntimeIdentifier $RuntimeIdentifier -OssHost $OssHost -ArtifactEnvironment $ArtifactEnvironment
+$OssHost = Resolve-DesktopOssHost -RuntimeIdentifier $RuntimeIdentifier -OssHost $OssHost -Beta $Beta
 # 必须与 publish-win-x64.ps1 和安装包脚本使用同一发布根目录。
 $rootDirectory = if ([string]::IsNullOrWhiteSpace($RootDirectory)) { Get-WindowsPublishRootDirectory -RuntimeIdentifier $RuntimeIdentifier } else { [System.IO.Path]::GetFullPath($RootDirectory) }
 $stagingDirectory = Join-Path $rootDirectory "StagingRelease"

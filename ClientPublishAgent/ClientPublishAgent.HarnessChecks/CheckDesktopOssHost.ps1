@@ -34,7 +34,7 @@ Add-Content (Join-Path $RootDirectory 'uploads') "$RuntimeIdentifier-$NextVersio
 	'{"OssHost":"https://updates.example.test/custom/","TestOssHost":"https://test.example.test/feed/"}' | Set-Content -LiteralPath $config -Encoding utf8
 	foreach ($runtime in @("win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64")) {
 		if ((Resolve-DesktopOssHost -RuntimeIdentifier $runtime) -cne "https://updates.example.test/custom/$runtime") { throw "运行时地址错误：$runtime" }
-		if ((Resolve-DesktopOssHost -RuntimeIdentifier $runtime -ArtifactEnvironment Test) -cne "https://test.example.test/feed/$runtime") { throw "测试地址错误：$runtime" }
+		if ((Resolve-DesktopOssHost -RuntimeIdentifier $runtime -Beta $true) -cne "https://test.example.test/feed/$runtime") { throw "测试地址错误：$runtime" }
 	}
 	if ((Resolve-DesktopOssHost -RuntimeIdentifier linux-x64 -OssHost "http://override.test/full") -cne "http://override.test/full") { throw "显式地址被修改。" }
 	foreach ($value in @('ftp://example.test/a', 'https://user:pass@example.test', 'https://example.test/a?token=x', 'https://example.test/linux-x64',
@@ -65,7 +65,7 @@ Add-Content (Join-Path $RootDirectory 'uploads') "$RuntimeIdentifier-$NextVersio
 			Set-Content "$betaRoot/OldRelease/generalupdate.manifest.json" '{"channel":"beta","clientVersion":"1.0.0"}'
 			$plan = $null
 			& "$configDirectory/upgrade-win-x64.ps1" -Beta -ArtifactEnvironment $environment -CurrentVersion 1.0.0 -NextVersion 1.0.1 -RootDirectory $betaRoot -DeferredUpload ([ref]$plan)
-			$expected = if ($environment -eq 'Test') { 'https://test.example.test/feed' } else { 'https://updates.example.test/custom' }
+			$expected = 'https://test.example.test/feed'
 			$feed = Get-Content "$betaRoot/OutputPatchPackage/oss_config.json" -Raw
 			if (!$plan.Beta -or !$feed.Contains("$expected/win-x64/")) { throw "Beta 升级清单地址错误 $environment" }
 		}
@@ -80,7 +80,7 @@ Add-Content (Join-Path $RootDirectory 'uploads') "$RuntimeIdentifier-$NextVersio
 		$patch = Join-Path $output "OutputPatchPackage"
 		if (-not (Test-Path -LiteralPath (Join-Path $patch "patch_v1.0.0_to_v1.0.1.zip") -PathType Leaf)) { throw "未生成升级差分包。" }
 		$ossConfig = Get-Content -LiteralPath (Join-Path $patch "oss_config.json") -Raw
-		if (-not $ossConfig.Contains("https://test.example.test/feed/win-x64")) { throw "升级配置未包含用户指定的地址：$ossConfig" }
+		if (-not $ossConfig.Contains("https://updates.example.test/custom/win-x64")) { throw "升级配置未包含用户指定的地址：$ossConfig" }
 		Assert-OssHistory -Output $output -UpgradeScript (Join-Path $configDirectory "upgrade-win-x64.ps1") -Parameters @{}
 		Copy-Item -LiteralPath (Join-Path $scripts 'win-package/publish-upgrade-package-win-x64.ps1') -Destination $configDirectory
 		Set-Content -LiteralPath (Join-Path $configDirectory 'publish-win-x64.ps1') -Value 'param($RootDirectory) Set-Content (Join-Path $RootDirectory "StagingRelease/sample.txt") "next"'
@@ -102,7 +102,8 @@ Add-Content (Join-Path $RootDirectory 'uploads') "$RuntimeIdentifier-$NextVersio
 			}
 			return @{code=200;data=@{serverlist=@($node)}}
 		}
-		if ((Confirm-DesktopOssHost "$root/src" win-x64 '' Production) -cne 'https://updates.example.test/custom/win-x64') { throw '生产环境地址错误' }
+		if ((Confirm-DesktopOssHost "$root/src" win-x64 '' $true) -cne 'https://test.example.test/feed/win-x64') { throw 'Beta 未校验测试站点' }
+		if ((Confirm-DesktopOssHost "$root/src" win-x64 '' $false) -cne 'https://updates.example.test/custom/win-x64') { throw '生产环境地址错误' }
 		$entry = Join-Path $configDirectory 'publish-upgrade-package-win-x64.ps1'
 		$options = @{SourceDirectory="$root/src";CurrentVersion='1.0.2';NextVersion='1.0.3';RootDirectory=$output;PackageType='upgrade'}
 		foreach ($fault in 'network','missing','duplicate','invalid','mismatch') {

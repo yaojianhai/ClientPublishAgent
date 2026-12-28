@@ -101,12 +101,12 @@ public static class TaskCatalog
         new MarketServerPlugin()
     ];
     public static ITaskPlugin Get(string id) => Plugins.SingleOrDefault(p => p.Id == id) ?? throw new ArgumentException("Unknown plugin.");
-    public static string GetDesktopOssHost(string scriptsRoot, string runtimeIdentifier, string explicitHost, bool useProduction = true)
+    public static string GetDesktopOssHost(string scriptsRoot, string runtimeIdentifier, string explicitHost, bool beta = false)
     {
         if (!string.IsNullOrWhiteSpace(explicitHost)) return explicitHost;
         var configPath = Path.Combine(Path.GetFullPath(scriptsRoot), "win-package", "publish-config.json");
         var config = new WindowsPublishConfigStore(configPath);
-        return (useProduction ? config.OssHost : config.TestOssHost) + "/" + runtimeIdentifier;
+        return (beta ? config.TestOssHost : config.OssHost) + "/" + runtimeIdentifier;
     }
     public static void ValidateMacSigning(string? identity, string? profile)
     {
@@ -176,7 +176,7 @@ public static class TaskCatalog
             if (id == "macos-package")
                 args.AddRange(["-SigningIdentity", request.SigningIdentity!.Trim(),
                     "-NotaryKeychainProfile", request.NotaryKeychainProfile!.Trim()]);
-            args.AddRange(["-OssHost", GetDesktopOssHost(request.ScriptsRoot, request.RuntimeIdentifier, request.OssHost, request.UseProductionArtifacts)]);
+            args.AddRange(["-OssHost", GetDesktopOssHost(request.ScriptsRoot, request.RuntimeIdentifier, request.OssHost, request.Beta)]);
             var root = GetDesktopOutputRoot(id, request.ScriptsRoot, request.RuntimeIdentifier, request.Beta);
             args.AddRange(["-RootDirectory", root]);
             if (request.Beta) args.Add("-Beta");

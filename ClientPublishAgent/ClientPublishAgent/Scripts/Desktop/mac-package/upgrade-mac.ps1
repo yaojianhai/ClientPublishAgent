@@ -63,7 +63,7 @@ if ($Beta) {
 	$BundleIdentifier = 'com.gildata.warrenqf1.beta'
 	$dmgPrefix = 'WarrenqF1-beta'
 }
-$OssHost = Resolve-DesktopOssHost -RuntimeIdentifier $RuntimeIdentifier -OssHost $OssHost -ArtifactEnvironment $ArtifactEnvironment
+$OssHost = Resolve-DesktopOssHost -RuntimeIdentifier $RuntimeIdentifier -OssHost $OssHost -Beta $Beta
 $patchOutputDirectory = Join-Path $RootDirectory "OutputPatchPackage"
 if ($shouldGenerateUpgradePackage) { Assert-DesktopUploadReady $RootDirectory $RuntimeIdentifier }
 if (-not (Test-Path -LiteralPath $stagingDirectory -PathType Container)) { throw "未找到暂存发布目录：$stagingDirectory" }

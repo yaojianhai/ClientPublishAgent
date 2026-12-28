@@ -19,7 +19,7 @@
                     <TextBox Text="{Binding OssHost}" PlaceholderText="https://cloud.gildata.com/gil/upgrade/WarrenQ/WarrenqF1" />
                     <TextBlock Text="测试环境升级基础地址" />
                     <TextBox Text="{Binding TestOssHost}" PlaceholderText="http://10.106.24.49/warrenqf1-updates" />
-                    <TextBlock Text="勾选“使用生产环境”时使用生产地址，未勾选时使用测试地址。打包时自动追加平台和架构，例如 win-x64。" TextWrapping="Wrap" />
+                    <TextBlock Text="勾选“发布 Warrenq F1 beta”时使用测试地址，未勾选时使用生产地址。打包时自动追加平台和架构，例如 win-x64。" TextWrapping="Wrap" />
                     <Button Content="保存升级地址" Command="{Binding SaveOssHostCommand}" MinWidth="120" />
                 </StackPanel>
             </StackPanel>

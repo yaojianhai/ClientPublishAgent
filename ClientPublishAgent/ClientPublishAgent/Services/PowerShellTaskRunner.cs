@@ -126,6 +126,8 @@ public sealed class PowerShellTaskRunner
 		var scripts = Directory.GetParent(x64.Directory)!.FullName;
 		if (x64.UseProductionArtifacts != arm64.UseProductionArtifacts)
 			throw new ArgumentException("两个架构必须使用同一依赖环境。");
+		if (x64.Beta != arm64.Beta)
+			throw new ArgumentException("两个架构必须使用同一发布渠道。");
 		var cache = TaskCatalog.GetDesktopArtifactDirectory(x64.OutputRoot, x64.UseProductionArtifacts);
 		var env = new Dictionary<string, string?> { ["CLIENT_PUBLISH_SOURCE_DIRECTORY"] = x64.SourceDirectory };
 		var prepare = new List<string> { "-NoProfile", "-NonInteractive" };
@@ -135,6 +137,7 @@ public sealed class PowerShellTaskRunner
 			"-ArtifactEnvironment", x64.UseProductionArtifacts ? "Production" : "Test",
 			"-RefreshOpenClaw", refreshOpenClaw ? "true" : "false",
 			"-RefreshNodeModules", refreshNodeModules ? "true" : "false"]);
+		if (x64.Beta) prepare.Add("-Beta");
 
 		async Task<int> PublishAsync(PluginCommand command, string arch)
 		{

@@ -933,11 +933,14 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
             parts[0].Snapshot.Path, string.Join("\n\n", parts.Select(part => part.Snapshot.Details)));
     }
 
-    private PluginRequest WithMacSigning(PluginRequest request)
+    private PluginRequest WithDesktopOptions(PluginRequest request)
     {
-        if (request.Task != "macos-package") return request;
+        if (request.Task == "marketserver") return request;
         var options = _desktopPackagingOptionsProvider();
-        return request with { SigningIdentity = options.SigningIdentity, NotaryKeychainProfile = options.NotaryKeychainProfile };
+        request = request with { UseProductionArtifacts = options.UseProductionArtifacts, Beta = options.Beta };
+        return request.Task == "macos-package"
+            ? request with { SigningIdentity = options.SigningIdentity, NotaryKeychainProfile = options.NotaryKeychainProfile }
+            : request;
     }
 
     private PluginRequest LatestDesktopRequest(JsonElement arguments)
@@ -1064,13 +1067,13 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
             var request = name == "publish_latest_desktop_packages" ? LatestDesktopRequest(doc.RootElement) :
                 new PluginRequest(Get("task"), Get("task") == "marketserver" ? profile.MarketServerRoot : profile.ScriptsDirectory,
                     Get("runtimeIdentifier"), Get("currentVersion"), Get("nextVersion"), Get("ossHost"), PackagingPathProvider.SourceDirectory,
-                        UseProductionArtifacts: Get("task") != "marketserver" && _desktopPackagingOptionsProvider().UseProductionArtifacts);
-            if (name == "run_task_plugin") request = WithMacSigning(request);
+                        PackageType: "upgrade-installer");
+            if (name == "run_task_plugin") request = WithDesktopOptions(request);
             Validate("upgrade", request.CurrentVersion, request.NextVersion, request.OssHost);
             if (string.IsNullOrWhiteSpace(request.SourceDirectory) || !Directory.Exists(request.SourceDirectory))
                     throw new InvalidOperationException("请先在“打包目录配置”中设置有效的 src 目录。");
             var command = TaskCatalog.Get(request.Task).Prepare(request);
-            var effectiveOssHost = request.Task == "marketserver" ? "" : TaskCatalog.GetDesktopOssHost(request.ScriptsRoot, request.RuntimeIdentifier, request.OssHost, request.UseProductionArtifacts);
+            var effectiveOssHost = request.Task == "marketserver" ? "" : TaskCatalog.GetDesktopOssHost(request.ScriptsRoot, request.RuntimeIdentifier, request.OssHost, request.Beta);
             WorkspaceBoundary.CheckNoLinks(command.Directory);
             var hashes = new List<string>
             {
@@ -1242,8 +1245,8 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
                     }
                     var pluginRequest = new PluginRequest(Get("task"), Get("task") == "marketserver" ? _settings.Profile!.MarketServerRoot : _settings.Profile!.ScriptsDirectory,
                         Get("runtimeIdentifier"), Get("currentVersion"), Get("nextVersion"), Get("ossHost"), PackagingPathProvider.SourceDirectory,
-                        UseProductionArtifacts: Get("task") != "marketserver" && _desktopPackagingOptionsProvider().UseProductionArtifacts);
-                    pluginRequest = WithMacSigning(pluginRequest);
+                        PackageType: "upgrade-installer");
+                    pluginRequest = WithDesktopOptions(pluginRequest);
                     var pluginOutput = new PackagingOutputTail(progress);
                     code = await RunApprovedPluginAsync(name, arguments, grant.Snapshot, pluginRequest, pluginOutput, ct, pluginOutput.Errors).ConfigureAwait(false);
                     ct.ThrowIfCancellationRequested();

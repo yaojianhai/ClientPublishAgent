@@ -166,12 +166,12 @@ function Resolve-DesktopOssHost {
 	param(
 		[Parameter(Mandatory)][ValidateSet("win-x64", "win-arm64", "linux-arm64", "linux-x64", "osx-arm64", "osx-x64")][string]$RuntimeIdentifier,
 		[string]$OssHost,
-		[ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Production'
+		[bool]$Beta = $false
 	)
 	if (-not [string]::IsNullOrWhiteSpace($OssHost)) { return $OssHost }
 	$configPath = Join-Path $PSScriptRoot "win-package/publish-config.json"
 	$config = if (Test-Path -LiteralPath $configPath -PathType Leaf) { Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json -ErrorAction Stop } else { $null }
-	$baseAddress = if ($ArtifactEnvironment -eq 'Test') {
+	$baseAddress = if ($Beta) {
 		if ([string]::IsNullOrWhiteSpace([string]$config.TestOssHost)) { "http://10.106.24.49/warrenqf1-updates" } else { ([string]$config.TestOssHost).Trim() }
 	} elseif ($null -eq $config -or [string]::IsNullOrWhiteSpace([string]$config.OssHost)) { "https://cloud.gildata.com/gil/upgrade/WarrenQ/WarrenqF1" } else { ([string]$config.OssHost).Trim() }
 	$uri = $null
@@ -190,15 +190,15 @@ function Resolve-DesktopOssHost {
 # 使用与终端登录相同的站点和 ServerNum。服务端只负责核对，清单仍使用打包配置。
 function Confirm-DesktopOssHost {
 	param([string]$SourceDirectory, [string]$RuntimeIdentifier, [string]$OssHost,
-		[ValidateSet('Test','Production')][string]$ArtifactEnvironment)
-	$production = $ArtifactEnvironment -eq 'Production'
+		[bool]$Beta = $false)
+	$production = -not $Beta
 	$label = if ($production) { '生产环境' } else { '测试环境' }
 	$groupKey = if ($production) { 'Servers' } else { 'DebugServers' }
 	$index = if ($production) { 0 } else { 1 }
 	$name = if ($production) { 'NGFT' } else { 'NGFT-Test' }
 	Write-Host "[阶段] 校验$label 升级地址"
 	try {
-		$configured = Resolve-DesktopOssHost -RuntimeIdentifier $RuntimeIdentifier -OssHost $OssHost -ArtifactEnvironment $ArtifactEnvironment
+		$configured = Resolve-DesktopOssHost -RuntimeIdentifier $RuntimeIdentifier -OssHost $OssHost -Beta $Beta
 		if (!$SourceDirectory) { throw '缺少终端源码目录，无法读取 sites.json。' }
 		$sites = [IO.File]::ReadAllText((Join-Path $SourceDirectory 'WarrenqF1/Configs/sites.json')) | ConvertFrom-Json -ErrorAction Stop
 		$groups = @($sites.ServerGroups | Where-Object GroupKey -eq $groupKey)

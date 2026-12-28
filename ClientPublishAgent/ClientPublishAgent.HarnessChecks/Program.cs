@@ -277,14 +277,16 @@ finally
             File.WriteAllText(Path.Combine(scripts, "win-package", "publish-upgrade-package-win-x64.ps1"), "");
             var plugin = TaskCatalog.Get("windows-package").Prepare(new PluginRequest("windows-package", scripts, "win-x64", "1.0.0", "1.0.1", ""));
             var hostArgument = plugin.Arguments.ToList().IndexOf("-OssHost");
-            Check(hostArgument >= 0 && plugin.Arguments[hostArgument + 1] == "https://beta.example.test/feed/win-x64",
+            Check(hostArgument >= 0 && plugin.Arguments[hostArgument + 1] == "https://updates.example.test/new/path/win-x64",
                 "manual and agent desktop plugin passes the resolved address to the script");
             foreach (var production in new[] { false, true })
             foreach (var beta in new[] { false, true })
             {
                 var args = TaskCatalog.Get("windows-package").Prepare(new PluginRequest("windows-package", scripts,
                     "win-x64", "1.0.0", "1.0.1", "", UseProductionArtifacts: production, Beta: beta)).Arguments.ToList();
-                var expected = production ? "https://updates.example.test/new/path" : "https://beta.example.test/feed";
+                var expected = beta ? "https://beta.example.test/feed" : "https://updates.example.test/new/path";
+                Check(args.Contains("-Beta") == beta && args.Contains("-ArtifactEnvironment") == production &&
+                    (!production || args[args.IndexOf("-ArtifactEnvironment") + 1] == "Production"), "依赖环境与发布渠道应独立传递");
                 Check(args.Contains("-OssHost") && args[args.IndexOf("-OssHost") + 1] == expected + "/win-x64",
                     $"production={production}, beta={beta} uses selected environment");
             }
@@ -739,6 +741,10 @@ finally
         // 保留实际的发布渠道和目录校验，仅替换测试中的源码拉取。
         await File.AppendAllTextAsync(Path.Combine(scripts, "publish-root-config.ps1"), """
 
+            function Confirm-DesktopOssHost($src,$rid,$address,$beta) {
+                if ($beta) { throw 'unexpected beta' }
+                Resolve-DesktopOssHost $rid $address $beta
+            }
             function Sync-DesktopSource($SourceDirectory) {
                 Add-Content (Join-Path $SourceDirectory 'runs') 'pull'
                 if (Test-Path (Join-Path $SourceDirectory 'fail')) { throw 'pull failed' }
@@ -809,7 +815,7 @@ finally
             foreach (var kind in new[] { "upgrade", "upgrade-installer" })
             {
                 var combined = plugin.Prepare(request with { PackageType = kind, CurrentVersion = "1.0.3", NextVersion = "1.0.4" });
-                Check(combined.OutputRoot == beta.OutputRoot && !combined.Arguments.Contains("-OssHost"), "beta 不传递正式版的地址");
+                Check(combined.OutputRoot == beta.OutputRoot && combined.Arguments.Contains(WindowsPublishConfigStore.DefaultTestOssHost + "/win-x64"), "beta 应传递测试版的地址");
                 Check(DesktopReleasePlan.Create(combined, "win-x64", "1.0.3", "1.0.4", kind).HasUpdate, "beta 应使用独立基线生成升级包");
             }
         }
@@ -1105,7 +1111,7 @@ finally
         var approval = (await workspace.SendAsync("发布最新安装包+升级包", cancellationToken: token)).Approvals.Single();
         Check(approval.Details.Contains("当前版本：1.0.0") && approval.Details.Contains("下次版本：1.0.1") &&
             approval.Details.Contains("测试环境 · Test_local") && approval.Details.Contains("OpenClaw：使用缓存") && approval.Details.Contains("node_modules：使用缓存") &&
-            approval.Details.Contains("Native AOT：关闭") && approval.Details.Contains("https://example.test/updates/win-x64") &&
+            approval.Details.Contains("Native AOT：关闭") && approval.Details.Contains("https://prod.test/updates/win-x64") &&
             approval.Details.Contains("https://repo.gildata.com:443/artifactory/Release_local/WarrenqF1/Updates/win-x64/yyyyMM.dd.NNN/") && approval.Details.Contains(sharedCache),
             "skill shows the upload destination, shared configuration, initial versions and cached artifacts by default");
         Check(!File.Exists(resultFile), "skill does not execute before approval");
@@ -1119,14 +1125,14 @@ finally
                 result.RootElement.GetProperty("runtime").GetString() == "win-x64" && result.RootElement.GetProperty("package").GetString() == "upgrade-installer" &&
                 result.RootElement.GetProperty("source").GetString() == source && result.RootElement.GetProperty("openclaw").GetString() == "false" &&
                 result.RootElement.GetProperty("node").GetString() == "false" && result.RootElement.GetProperty("aot").GetString() == "false" &&
-                result.RootElement.GetProperty("host").GetString() == "https://example.test/updates/win-x64", "approved skill passes shared settings and default download choices");
+                result.RootElement.GetProperty("host").GetString() == "https://prod.test/updates/win-x64", "approved skill passes shared settings and default download choices");
             Check(result.RootElement.GetProperty("pathFirst").GetString() == (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)[0],
                 "agent inherits the same PATH as manual packaging");
         }
 
         var betaRoot = Path.Combine(root, "agent-output-Beta", "win-x64");
         Directory.CreateDirectory(Path.Combine(betaRoot, "back_2.3.4"));
-        options = options with { Beta = true };
+        options = options with { Beta = true, UseProductionArtifacts = true };
         model.EnqueueTool("publish_latest_desktop_packages", new { });
         approval = (await workspace.SendAsync("发布测试版", cancellationToken: token)).Approvals.Single();
         Check(approval.Details.Contains(betaRoot) && approval.Details.Contains("当前版本：2.3.4") &&
@@ -1136,9 +1142,11 @@ finally
         model.EnqueueText("done");
         await workspace.DecideAsync(approval.Id, true, cancellationToken: token);
         using (var result = JsonDocument.Parse(await File.ReadAllTextAsync(resultFile, token)))
-            Check(result.RootElement.GetProperty("root").GetString() == betaRoot && result.RootElement.GetProperty("beta").GetBoolean(),
+            Check(result.RootElement.GetProperty("root").GetString() == betaRoot && result.RootElement.GetProperty("beta").GetBoolean() &&
+                result.RootElement.GetProperty("host").GetString() == "https://example.test/updates/win-x64" &&
+                result.RootElement.GetProperty("environment").GetString() == "Production",
                 "approved beta request passes the selected output path to PowerShell");
-        options = options with { Beta = false };
+        options = options with { Beta = false, UseProductionArtifacts = false };
 
         model.EnqueueTool("publish_latest_desktop_packages", new { });
         approval = (await workspace.SendAsync("发布", cancellationToken: token)).Approvals.Single();

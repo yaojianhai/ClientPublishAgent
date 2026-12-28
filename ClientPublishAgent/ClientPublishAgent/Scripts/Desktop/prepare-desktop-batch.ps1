@@ -3,7 +3,8 @@
 	[Parameter(Mandatory)][string]$ArtifactDirectory,
 	[ValidateSet('true','false')][string]$RefreshOpenClaw = 'false',
 	[ValidateSet('true','false')][string]$RefreshNodeModules = 'false',
-	[ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test'
+	[ValidateSet('Test','Production')][string]$ArtifactEnvironment = 'Test',
+	[switch]$Beta
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,7 +15,7 @@ if ([Console]::IsOutputRedirected -and [Environment]::OSVersion.Platform -eq [Pl
 . (Join-Path $PSScriptRoot 'publish-root-config.ps1')
 # 两个架构共用同一个基础地址，先在拉取源码和下载依赖前校验。
 $platform = if ($IsWindows) { 'win' } elseif ($IsMacOS) { 'osx' } else { 'linux' }
-[void](Confirm-DesktopOssHost $SourceDirectory "$platform-x64" '' $ArtifactEnvironment)
+[void](Confirm-DesktopOssHost $SourceDirectory "$platform-x64" '' $Beta)
 . (Join-Path $PSScriptRoot 'publish-openclaw.ps1')
 Sync-DesktopSource -SourceDirectory $SourceDirectory
 
