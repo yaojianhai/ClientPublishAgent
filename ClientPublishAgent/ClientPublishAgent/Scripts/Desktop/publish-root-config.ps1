@@ -302,9 +302,51 @@ function Initialize-MacBinaryDeltaTool {
 	catch { Write-Warning "无法自动准备 Sparkle，本次提供全量升级。$($_.Exception.Message)" }
 }
 
+function Get-DesktopUpgradeMetadata {
+	$type = $env:CLIENT_PUBLISH_UPGRADE_TYPE
+	if ($type -cnotin 'mandatory','optional') {
+		throw '请选择强制升级或可选升级（CLIENT_PUBLISH_UPGRADE_TYPE 必须为 mandatory 或 optional）。'
+	}
+	$description = $env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION
+	if ([string]::IsNullOrWhiteSpace($description)) {
+		throw '请填写升级内容简介（CLIENT_PUBLISH_UPGRADE_DESCRIPTION）。'
+	}
+	return @{ IsMandatory = ($type -ceq 'mandatory'); Description = $description.Trim() }
+}
+
+# 打包机首次接手已上线的版本时，没有可用的差分基线。目标版本更高时交付可直接安装的完整包。
+function New-DesktopFullPackage($Source, $Output, $OssHost, $Version, [switch]$Beta, [switch]$Windows) {
+	Assert-DesktopReleaseChannel $Source -Beta:$Beta
+	$manifest = [IO.File]::ReadAllText((Join-Path $Source 'generalupdate.manifest.json')) | ConvertFrom-Json
+	if ($manifest.clientVersion -cne $Version) { throw '完整升级包与目标版本不符。' }
+	$extension = if ($Windows) { '.exe' } else { '' }
+	$main = 'WarrenqF1.Desktop' + $extension
+	$updater = 'WarrenqF1.Updater' + $extension
+	if ($manifest.mainAppName -cne $main -or $manifest.updateAppName -cne $updater -or $manifest.updatePath -cne 'update/') {
+		throw '完整升级包的主程序或升级器与目标平台不符。'
+	}
+	foreach ($file in $main, "update/$updater", 'update-settings.json') {
+		$item = [IO.FileInfo]::new((Join-Path $Source $file))
+		if (!$item.Exists -or !$item.Length) { throw "完整升级包缺少有效的 $file" }
+	}
+	if (Get-ChildItem -LiteralPath $Source -Recurse -Force -Attributes ReparsePoint | Select-Object -First 1) { throw '完整升级目录中不能包含链接。' }
+	[void][IO.Directory]::CreateDirectory($Output)
+	$name = "full_v$Version"
+	$archive = Join-Path $Output "$name.zip"
+	[IO.Compression.ZipFile]::CreateFromDirectory($Source, $archive, [IO.Compression.CompressionLevel]::Optimal, $false)
+	$entry = [ordered]@{
+		PacketName=$name; Version=$Version; Url=$OssHost.TrimEnd('/') + "/$name.zip"
+		Hash=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+		Size=[IO.FileInfo]::new($archive).Length; PubTime=[DateTimeOffset]::Now.ToString('o')
+	}
+	$feed = Join-Path $Output 'oss_config.json'
+	Write-MergedDesktopUpgradeFeed $feed (ConvertTo-Json -InputObject $entry -Compress) $feed
+}
+
 function Write-MergedDesktopUpgradeFeed {
 	param([string]$ExistingPath, [string]$NewJson, [string]$OutputPath, [string]$RecordKey = "PacketName")
 
+	$metadata = Get-DesktopUpgradeMetadata
 	$records = [Collections.Generic.List[object]]::new()
 	$newKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 	foreach ($isNew in @($false, $true)) {
@@ -333,7 +375,14 @@ function Write-MergedDesktopUpgradeFeed {
 				if ($isNew -and ([string]::IsNullOrWhiteSpace($key) -or -not $newKeys.Add($key))) {
 					throw "本次生成的升级记录缺少或重复使用 $($RecordKey)：$source"
 				}
-				$records.Add(@{ Key = $key; IsNew = $isNew; Json = $entry.GetRawText() })
+				$raw = $entry.GetRawText()
+				if ($isNew) {
+					# 只修改新生成的记录，历史记录保留原始字段与内容。
+					$record = $raw | ConvertFrom-Json -ErrorAction Stop
+					Add-Member -InputObject $record -NotePropertyMembers $metadata -Force
+					$raw = ConvertTo-Json -InputObject $record -Depth 16 -Compress
+				}
+				$records.Add(@{ Key = $key; IsNew = $isNew; Json = $raw })
 			}
 		}
 		finally { $document.Dispose() }

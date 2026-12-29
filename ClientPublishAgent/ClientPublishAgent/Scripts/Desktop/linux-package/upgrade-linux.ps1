@@ -19,6 +19,7 @@ $backupScript = Join-Path (Split-Path -Parent $PSScriptRoot) "backup-staging-rel
 . $backupScript
 . (Join-Path (Split-Path -Parent $PSScriptRoot) "publish-root-config.ps1")
 $RuntimeIdentifier = Get-LinuxRuntimeIdentifier -RuntimeIdentifier $RuntimeIdentifier
+[void](Get-DesktopUpgradeMetadata)
 $OssHost = Resolve-DesktopOssHost -RuntimeIdentifier $RuntimeIdentifier -OssHost $OssHost -Beta $Beta
 $scriptsDirectory = Split-Path -Parent $PSScriptRoot
 $repoRoot = if ([string]::IsNullOrWhiteSpace($SourceDirectory)) { Split-Path -Parent $scriptsDirectory } else { Split-Path -Parent ([System.IO.Path]::GetFullPath($SourceDirectory)) }
@@ -74,6 +75,7 @@ if ($shouldGenerateUpgradePackage -and $oldReleaseHasContent) {
 	Test-LinuxExecutable -Path $PatchToolPath -RuntimeIdentifier $hostRuntimeIdentifier
 	Set-LinuxExecutablePermission -Path $PatchToolPath
 }
+$packageName = if ($oldReleaseHasContent) { "patch_v${CurrentVersion}_to_v${NextVersion}.zip" } else { "full_v$NextVersion.zip" }
 $preparedPatchDirectory = $null
 $preparedOldDirectory = Join-Path $RootDirectory (".old-release-" + [guid]::NewGuid().ToString("N"))
 $backupOldDirectory = Join-Path $RootDirectory (".old-release-previous-" + [guid]::NewGuid().ToString("N"))
@@ -95,26 +97,35 @@ try {
 			--next-version $NextVersion `
 			--suspicious-files include
 		if ($LASTEXITCODE -ne 0) { throw "GeneralUpdate.Tools.Cmd 执行失败，退出代码：$LASTEXITCODE" }
-		foreach ($name in "patch_v${CurrentVersion}_to_v${NextVersion}.zip", "oss_config.json") {
+		foreach ($name in $packageName, "oss_config.json") {
 			$file = Get-Item -LiteralPath (Join-Path $preparedPatchDirectory $name) -ErrorAction Stop
 			if ($file.PSIsContainer -or $file.Length -eq 0) { throw "差分产物为空或不是文件：$($file.FullName)" }
 		}
+	} elseif ($shouldGenerateUpgradePackage) {
+		if ((Test-Path -LiteralPath (Join-Path $patchOutputDirectory 'oss_config.json')) -or
+			((Test-Path -LiteralPath $patchOutputDirectory) -and (Get-ChildItem -LiteralPath $patchOutputDirectory -File -Filter '*.zip' | Select-Object -First 1))) {
+			throw "存在历史升级包，但 OldRelease 缺失或为空。请先恢复已发布的 $CurrentVersion 基线。"
+		}
+		Write-Host '[阶段] 生成完整升级包'
+		$preparedPatchDirectory = Join-Path $RootDirectory (".patch-" + [guid]::NewGuid().ToString("N"))
+		New-DesktopFullPackage $stagingDirectory $preparedPatchDirectory $OssHost $NextVersion -Beta:$Beta
 	} else {
-		if (-not $shouldGenerateUpgradePackage) { Write-Host "下一版本号不大于当前版本号，跳过升级包生成。" }
-		else { Write-Host "OldRelease 不存在或为空，首次发布跳过差分包生成。" }
+		Write-Host "下一版本号不大于当前版本号，跳过升级包生成。"
 	}
 	if ((Test-Path -LiteralPath $oldDirectory) -and -not (Test-Path -LiteralPath $oldDirectory -PathType Container)) { throw "旧版本路径不是目录：$oldDirectory" }
 	Copy-Item -LiteralPath $stagingDirectory -Destination $preparedOldDirectory -Recurse -Force
 	if ($preparedPatchDirectory) {
 		if ((Test-Path -LiteralPath $patchOutputDirectory) -and -not (Test-Path -LiteralPath $patchOutputDirectory -PathType Container)) { throw "差分输出路径不是目录：$patchOutputDirectory" }
-		foreach ($name in "patch_v${CurrentVersion}_to_v${NextVersion}.zip", "oss_config.json") {
+		foreach ($name in $packageName, "oss_config.json") {
 			$target = Join-Path $patchOutputDirectory $name
 			$existing = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
 			if ($existing -and ($existing.PSIsContainer -or ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint))) { throw "差分产物目标不是普通文件：$target" }
 		}
-		$feed = Join-Path $preparedPatchDirectory "oss_config.json"
-		Write-MergedDesktopUpgradeFeed -ExistingPath (Join-Path $patchOutputDirectory "oss_config.json") `
-			-NewJson ([IO.File]::ReadAllText($feed)) -OutputPath $feed
+		if ($oldReleaseHasContent) {
+			$feed = Join-Path $preparedPatchDirectory "oss_config.json"
+			Write-MergedDesktopUpgradeFeed -ExistingPath (Join-Path $patchOutputDirectory "oss_config.json") `
+				-NewJson ([IO.File]::ReadAllText($feed)) -OutputPath $feed
+		}
 	}
 	if (Test-Path -LiteralPath $oldDirectory) {
 		Move-Item -LiteralPath $oldDirectory -Destination $backupOldDirectory
@@ -128,7 +139,7 @@ try {
 			$patchDirectoryCreated = $true
 		}
 		New-Item -ItemType Directory -Path $patchBackupDirectory | Out-Null
-		foreach ($name in "patch_v${CurrentVersion}_to_v${NextVersion}.zip", "oss_config.json") {
+		foreach ($name in $packageName, "oss_config.json") {
 			$target = Join-Path $patchOutputDirectory $name
 			$backup = Join-Path $patchBackupDirectory $name
 			$change = @{ Target = $target; Backup = $backup; BackedUp = $false; Installed = $false }
@@ -166,6 +177,6 @@ if ($oldBackedUp -and (Test-Path -LiteralPath $backupOldDirectory)) { Remove-Ite
 if (Test-Path -LiteralPath $patchBackupDirectory) { Remove-Item -LiteralPath $patchBackupDirectory -Recurse -Force -ErrorAction Continue }
 Write-Host "Linux 升级包处理完成：$oldDirectory"
 if ($BackupStagingRelease) { Backup-StagingRelease -StagingDirectory $stagingDirectory -Version $NextVersion }
-if ($shouldGenerateUpgradePackage -and $oldReleaseHasContent) {
+if ($shouldGenerateUpgradePackage) {
 	Publish-DesktopArchive $RootDirectory $RuntimeIdentifier $CurrentVersion $NextVersion $DeferredUpload -Beta:$Beta
 }

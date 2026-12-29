@@ -27,6 +27,7 @@ $publishAotEnabled = $PublishAot -eq "true"
 $backupScript = Join-Path (Split-Path -Parent $PSScriptRoot) "backup-staging-release.ps1"
 . $backupScript
 . (Join-Path (Split-Path -Parent $PSScriptRoot) "publish-root-config.ps1")
+if ($PackageType -ne 'installer') { [void](Get-DesktopUpgradeMetadata) }
 Assert-MacDistributionSettings $SigningIdentity $NotaryKeychainProfile
 $publishScript = Join-Path $PSScriptRoot "publish-mac.ps1"
 $upgradeScript = Join-Path $PSScriptRoot "upgrade-mac.ps1"

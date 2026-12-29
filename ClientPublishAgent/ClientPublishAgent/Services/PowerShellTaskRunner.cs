@@ -142,7 +142,8 @@ public sealed class PowerShellTaskRunner
 		async Task<int> PublishAsync(PluginCommand command, string arch)
 		{
 			string[] args = ["-NonInteractive", .. command.Arguments, "-PreparedArtifactDirectory", cache];
-			var code = await RunCoreAsync(command.Executable, args, command.Directory, output, token, false, env, null, null, arch);
+			var code = await RunCoreAsync(command.Executable, args, command.Directory, output, token, false,
+				UpgradeInfo.EnvironmentFor(command.SourceDirectory, command.Upgrade), null, null, arch);
 			output.Report($"[{arch}] 打包结束，退出代码 {code}{Environment.NewLine}");
 			onCompleted?.Invoke(arch, code);
 			return code;

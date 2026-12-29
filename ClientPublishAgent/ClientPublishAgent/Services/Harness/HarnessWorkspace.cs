@@ -619,7 +619,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
                     if (_settings.Profile is not null) throw new InvalidOperationException("Legacy Windows tool is unavailable in platform profiles; use run_task_plugin.");
                     var args = ReadArguments(call);
                     var snapshot = await SnapshotAsync(args, cts.Token).ConfigureAwait(false);
-                    pending.Add(new Pending(request, args, snapshot, new HarnessApproval(Guid.NewGuid(), args.Task, args.Current, args.Next, args.Host, snapshot.Root, UploadNotice)));
+                    pending.Add(new Pending(request, args, snapshot, new HarnessApproval(Guid.NewGuid(), args.Task, args.Current, args.Next, args.Host, snapshot.Root, snapshot.Upgrade.Summary + "\n" + UploadNotice)));
                 }
                 if (ApproveForSession)
                     foreach (var native in genericPending.Where(p => p.Name.StartsWith("file_access_", StringComparison.Ordinal)))
@@ -768,7 +768,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
                 if (string.IsNullOrWhiteSpace(sourceDirectory) || !Directory.Exists(sourceDirectory))
                     throw new InvalidOperationException("请先在“打包目录配置”中设置有效的 src 目录。");
                 int code = await _taskRunner.RunAsync(script, args.Current, args.Next, args.Host, progress, cancellationToken,
-                    new Dictionary<string, string?> { ["CLIENT_PUBLISH_SOURCE_DIRECTORY"] = sourceDirectory }).ConfigureAwait(false);
+                    UpgradeInfo.EnvironmentFor(sourceDirectory, current.Upgrade)).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 progress.ThrowIfFailed();
                 _output(code == 0 ? "脚本执行完成，请检查日志及产物。" : $"脚本执行失败（退出代码 {code}）。");
@@ -825,7 +825,8 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
             string.IsNullOrWhiteSpace(root.GetString()) || !IsAbsolutePublishRoot(root.GetString()!))
             throw new InvalidOperationException("publish-config.json must contain an absolute RootDirectory.");
         var scriptBytes = await File.ReadAllBytesAsync(Path.Combine(_settings.ScriptsDirectory, Scripts[args.Task]), ct).ConfigureAwait(false);
-        return new Snapshot(root.GetString()!, Convert.ToHexString(SHA256.HashData(configBytes)), Convert.ToHexString(SHA256.HashData(scriptBytes)));
+        return new Snapshot(root.GetString()!, Convert.ToHexString(SHA256.HashData(configBytes)), Convert.ToHexString(SHA256.HashData(scriptBytes)),
+            UpgradeInfo.Require(_desktopPackagingOptionsProvider().Upgrade));
     }
 
     private static bool IsAbsolutePublishRoot(string path) =>
@@ -961,7 +962,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
     {
         if (request.Task == "marketserver") return request;
         var options = _desktopPackagingOptionsProvider();
-        request = request with { UseProductionArtifacts = options.UseProductionArtifacts, Beta = options.Beta };
+        request = request with { UseProductionArtifacts = options.UseProductionArtifacts, Beta = options.Beta, Upgrade = options.Upgrade };
         return request.Task == "macos-package"
             ? request with { SigningIdentity = options.SigningIdentity, NotaryKeychainProfile = options.NotaryKeychainProfile }
             : request;
@@ -1000,7 +1001,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
         }
         var request = new PluginRequest(task, scriptsRoot, runtime, versions.CurrentVersion, next, "",
             _sourceDirectoryProvider(), "upgrade-installer", options.PublishAot, signingIdentity, notaryProfile,
-            arguments.GetProperty("downloadOpenClaw").GetBoolean(), arguments.GetProperty("downloadNodeModules").GetBoolean(), options.UseProductionArtifacts, options.Beta);
+            arguments.GetProperty("downloadOpenClaw").GetBoolean(), arguments.GetProperty("downloadNodeModules").GetBoolean(), options.UseProductionArtifacts, options.Beta, options.Upgrade);
         TaskCatalog.ValidateRequest(request);
         var target = Version.Parse(request.NextVersion);
         if (target.Minor > 99 || target.Build > 99)
@@ -1107,6 +1108,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
                 "Signing:" + request.SigningIdentity + "; Notary:" + request.NotaryKeychainProfile,
                 "PublishAot:" + request.PublishAot,
                 "Beta:" + request.Beta,
+                "Upgrade:" + command.Upgrade?.Summary,
                 "UseProductionArtifacts:" + request.UseProductionArtifacts + "; RefreshOpenClaw:" + request.RefreshOpenClaw + "; RefreshNodeModules:" + request.RefreshNodeModules,
                 "OssHost:" + effectiveOssHost,
                 "SourceDirectory:" + Path.GetFullPath(request.SourceDirectory)
@@ -1134,6 +1136,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
             }
             return new GenericSnapshot(Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", hashes)))),
                 command.Directory, "输出根目录：" + command.OutputRoot + "\n目标平台：" + request.RuntimeIdentifier + "\n当前版本：" + request.CurrentVersion + "\n下次版本：" + request.NextVersion +
+                (command.Upgrade is { } upgrade ? "\n" + upgrade.Summary : "") +
                 (name == "publish_latest_desktop_packages" ? "\nNative AOT：" + (request.PublishAot ? "开启" : "关闭") : "") +
                 (name == "publish_latest_desktop_packages" ? "\n共享依赖：" + (request.UseProductionArtifacts ? "生产环境 · Release_local" : "测试环境 · Test_local") + "\n制品缓存目录：" + TaskCatalog.GetDesktopArtifactDirectory(command.OutputRoot, request.UseProductionArtifacts) + "\nOpenClaw：" + (request.RefreshOpenClaw == true ? "重新下载" : "使用缓存，缺失时下载") + "\nnode_modules：" + (request.RefreshNodeModules == true ? "重新下载" : "使用缓存，缺失时下载") : "") + (effectiveOssHost.Length > 0 ? "\n升级地址：" + effectiveOssHost : "") +
                 (request.Task == "macos-package" ? "\nmacOS 签名身份：" + request.SigningIdentity + "\n公证配置：" + request.NotaryKeychainProfile : "") +
@@ -1343,7 +1346,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
                 locks.Add(new FileStream(Path.Combine(request.SourceDirectory, "WarrenqF1.MarketServer", "WarrenqF1.MarketServer.csproj"), FileMode.Open, FileAccess.Read, FileShare.Read));
             if (await GenericSnapshotAsync(name, arguments, ct).ConfigureAwait(false) != approved)
                 throw new InvalidOperationException("Plugin dependencies or version changed after approval.");
-            var environment = new Dictionary<string, string?> { ["CLIENT_PUBLISH_SOURCE_DIRECTORY"] = request.SourceDirectory };
+            var environment = UpgradeInfo.EnvironmentFor(request.SourceDirectory, command.Upgrade);
             return await _taskRunner.RunProcessAsync(command.Executable, command.Arguments, command.Directory,
                 progress, ct, interactive: true, environment: environment, errorOutput: errors).ConfigureAwait(false);
         }
@@ -1409,7 +1412,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
         Dispose();
     }
     private sealed record Arguments(string Task, string Current, string Next, string Host);
-    private sealed record Snapshot(string Root, string ConfigHash, string ScriptHash);
+    private sealed record Snapshot(string Root, string ConfigHash, string ScriptHash, UpgradeInfo Upgrade);
     private sealed record Grant(Arguments Arguments, Snapshot Snapshot);
     private sealed record GenericSnapshot(string Hash, string Path, string Details, string? PackageSummary = null);
     private sealed record GenericGrant(string Name, string Arguments, GenericSnapshot Snapshot);

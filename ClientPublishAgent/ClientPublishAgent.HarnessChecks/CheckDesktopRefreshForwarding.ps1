@@ -2,8 +2,22 @@ $ErrorActionPreference = 'Stop'
 $scripts = Join-Path (Split-Path -Parent $PSScriptRoot) 'ClientPublishAgent\Scripts\Desktop'
 $root = Join-Path ([IO.Path]::GetTempPath()) ('desktop-refresh-' + [guid]::NewGuid().ToString('N'))
 $previousOutput = $env:REFRESH_FIXTURE_OUTPUT
+$previousUpgradeType = $env:CLIENT_PUBLISH_UPGRADE_TYPE
+$previousDescription = $env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION
 try {
+	$env:CLIENT_PUBLISH_UPGRADE_TYPE = 'optional'
+	$env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION = "批量上传研报`n支持对比多家公司"
 	$desktop = Join-Path $root 'Desktop'
+	. (Join-Path $scripts 'publish-root-config.ps1')
+	foreach ($type in '', 'unknown', 'mandatory', 'optional') {
+		$env:CLIENT_PUBLISH_UPGRADE_TYPE = $type
+		$env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION = " `n "
+		$expected = if ($type -in 'mandatory','optional') { '请填写升级内容简介' } else { '请选择强制升级或可选升级' }
+		try { Get-DesktopUpgradeMetadata; throw '未拦截无效升级信息。' }
+		catch { if (!$_.Exception.Message.Contains($expected)) { throw } }
+	}
+	$env:CLIENT_PUBLISH_UPGRADE_TYPE = 'optional'
+	$env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION = '更新说明'
 	$win = Join-Path $desktop 'win-package'
 	$mac = Join-Path $desktop 'mac-package'
 	$output = Join-Path $root 'output'
@@ -55,6 +69,8 @@ try {
 	}
 	Write-Host 'Windows, macOS and Linux refresh and environment forwarding checks passed.'
 } finally {
+	$env:CLIENT_PUBLISH_UPGRADE_TYPE = $previousUpgradeType
+	$env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION = $previousDescription
 	$env:REFRESH_FIXTURE_OUTPUT = $previousOutput
 	if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
 }

@@ -58,7 +58,11 @@ function Test-PathAwareDeletes {
 			-not $zip.GetEntry($to) -or $zip.GetEntry('keep.bin')) { throw '同内容迁移的删除清单或补丁文件不正确。' }
 	} finally { $zip.Dispose() }
 }
+$previousUpgradeType = $env:CLIENT_PUBLISH_UPGRADE_TYPE
+$previousDescription = $env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION
 try {
+	$env:CLIENT_PUBLISH_UPGRADE_TYPE = 'optional'
+	$env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION = "批量上传研报`n支持对比多家公司"
 	Test-PathAwareDeletes
 	[void][IO.Directory]::CreateDirectory($stage)
 	[void][IO.Directory]::CreateDirectory($patches)
@@ -123,5 +127,7 @@ try {
 	if (Test-WindowsRetry $checkpoint 'settings' $root $stage) { throw 'Modified staging accepted.' }
 	Write-Host 'Windows baseline, rollback and retry tests passed.'
 } finally {
+	$env:CLIENT_PUBLISH_UPGRADE_TYPE = $previousUpgradeType
+	$env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION = $previousDescription
 	if ((Resolve-Path -LiteralPath $root).Path -eq [IO.Path]::GetFullPath($root)) { Remove-Item -LiteralPath $root -Recurse -Force }
 }

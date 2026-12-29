@@ -12,7 +12,8 @@ public sealed record DesktopReleasePlan(PluginCommand Command, string Runtime, s
     private string Root => Command.OutputRoot;
     private string Patches => Path.Combine(Root, "OutputPatchPackage");
     public bool IsMacOS => Runtime.StartsWith("osx-", StringComparison.Ordinal);
-    public bool HasUpdate => Type != "installer" && Current != Next && (IsMacOS || HasBaseline);
+    public bool HasUpdate => Type != "installer" && Current != Next;
+    public bool FullOnly => HasUpdate && !IsMacOS && !HasBaseline;
     public static bool UploadPending(string root, string runtime) =>
         File.Exists(Path.Combine(root, "OutputPatchPackage", $".{runtime}.upload.json"));
 
@@ -38,7 +39,7 @@ public sealed record DesktopReleasePlan(PluginCommand Command, string Runtime, s
         {
             var history = Path.Combine(root, "OutputPatchPackage");
             if (File.Exists(Path.Combine(history, "oss_config.json")) ||
-                Directory.Exists(history) && Directory.EnumerateFiles(history, "patch_v*_to_v*.zip").Any())
+                Directory.Exists(history) && Directory.EnumerateFiles(history, "*.zip").Any())
                 throw new InvalidOperationException($"{runtime} 存在历史升级包，但 OldRelease 缺失或为空。请先恢复已发布的 {current} 基线。");
         }
         if (type != "installer" && !mac && hasBaseline)
@@ -60,8 +61,8 @@ public sealed record DesktopReleasePlan(PluginCommand Command, string Runtime, s
     private IEnumerable<(string Label, string Path)> ExpectedFiles()
     {
         if (HasUpdate)
-            yield return (IsMacOS ? "全量 DMG" : "差分包", Path.Combine(Patches, IsMacOS
-                ? $"app_v{Current}_to_v{Next}.dmg" : $"patch_v{Current}_to_v{Next}.zip"));
+            yield return (IsMacOS ? "全量 DMG" : FullOnly ? "完整升级包" : "差分包", Path.Combine(Patches, IsMacOS
+                ? $"app_v{Current}_to_v{Next}.dmg" : FullOnly ? $"full_v{Next}.zip" : $"patch_v{Current}_to_v{Next}.zip"));
         if (Type == "upgrade") yield break;
         yield return ("安装包", Path.Combine(Root, InstallerRelativePath(Runtime, Next, Command.Beta)));
     }
@@ -99,11 +100,13 @@ public sealed record DesktopReleasePlan(PluginCommand Command, string Runtime, s
             Record("已上传 ZIP", Path.Combine(Patches, $"{Runtime}-{Next}.zip"));
             var feed = Path.Combine(Patches, IsMacOS ? "mac_app_update.json" : "oss_config.json");
             using var document = JsonDocument.Parse(File.ReadAllText(feed));
-            var packet = IsMacOS ? $"app_v{Current}_to_v{Next}.dmg" : $"patch_v{Current}_to_v{Next}";
+            var packet = IsMacOS ? $"app_v{Current}_to_v{Next}.dmg" : FullOnly ? $"full_v{Next}" : $"patch_v{Current}_to_v{Next}";
             var entry = document.RootElement.EnumerateArray().LastOrDefault(x =>
                 x.TryGetProperty("Version", out var v) && v.GetString() == Next &&
                 x.TryGetProperty("PacketName", out var p) && p.GetString() == packet);
             if (entry.ValueKind != JsonValueKind.Object) throw new InvalidDataException("升级清单缺少对应的版本和文件：" + feed);
+            if (FullOnly && PackagingVersionReader.ReadBaseline(Root) != Next)
+                throw new InvalidDataException("完整升级包发布后未建立新版本基线。");
             if (IsMacOS && entry.TryGetProperty("Delta", out var delta) && delta.TryGetProperty("Hash", out var hash))
             {
                 if (hash.GetString() is not { Length: 64 } value || !value.All(Uri.IsHexDigit))

@@ -1,3 +1,8 @@
+制作升级包时，请先在手工打包页选择升级类型并填写升级简介。
+直接运行升级脚本时，将环境变量 CLIENT_PUBLISH_UPGRADE_TYPE 设为 mandatory（强制升级）
+或 optional（可选升级），将 CLIENT_PUBLISH_UPGRADE_DESCRIPTION 设为本次升级的非空简介。
+仅生成安装包或补传已有升级包时无须填写。
+
 Linux deb 应用识别与联网策略
 ===========================
 

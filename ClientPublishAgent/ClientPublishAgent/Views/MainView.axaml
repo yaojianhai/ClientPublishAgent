@@ -52,7 +52,20 @@
                     <CheckBox x:Name="BetaReleaseInput" Content="发布 Warrenq F1 beta" IsChecked="{Binding IsBeta, Mode=TwoWay}"
                               ToolTip.Tip="勾选后使用测试升级地址和 Updates-Beta 目录，未勾选时使用生产升级地址和 Updates 目录。" />
                     <Button Content="{Binding OtherPendingHint}" IsVisible="{Binding HasOtherPending}" Command="{Binding ShowOtherPendingCommand}" />
-                    <ComboBox ItemsSource="{Binding ReleaseTypes}" SelectedItem="{Binding SelectedReleaseType}" HorizontalAlignment="Stretch" />
+                    <ComboBox ItemsSource="{Binding ReleaseTypes}" SelectedItem="{Binding SelectedReleaseType, Mode=TwoWay}" HorizontalAlignment="Stretch" />
+                    <StackPanel IsVisible="{Binding RequiresUpgradeInfo}" Spacing="6">
+                        <TextBlock Text="升级类型（必选）" FontWeight="SemiBold" />
+                        <ComboBox x:Name="UpgradeTypeInput" ItemsSource="{Binding UpgradeTypes}"
+                                  SelectedItem="{Binding SelectedUpgradeType, Mode=TwoWay}"
+                                  PlaceholderText="请选择强制升级或可选升级" HorizontalAlignment="Stretch" />
+                        <TextBlock Text="升级简介（必填）" FontWeight="SemiBold" />
+                        <TextBox x:Name="UpgradeDescriptionInput" Text="{Binding UpgradeDescription, Mode=TwoWay}"
+                                 PlaceholderText="简要说明本次更新内容，将展示给终端用户"
+                                 AcceptsReturn="True" TextWrapping="Wrap" MinHeight="76" MaxHeight="144"
+                                 ScrollViewer.VerticalScrollBarVisibility="Auto" />
+                        <TextBlock Text="{Binding UpgradeValidationMessage}" IsVisible="{Binding !CanStartPackaging}"
+                                   FontSize="13" TextWrapping="Wrap" />
+                    </StackPanel>
                     <TextBlock IsVisible="{Binding IsBeta}" Text="beta 使用独立升级基线和制品目录，连接测试环境时自动升级，连接上海站时跳过。" TextWrapping="Wrap" FontSize="13"
                                ToolTip.Tip="{Binding UploadHint}" />
                     <TextBlock IsVisible="{Binding !IsBeta}" Text="生成升级包后自动压缩并上传至 Artifactory。" FontSize="13" Opacity="0.8"
@@ -64,8 +77,8 @@
                     <TextBox Text="{Binding NotaryKeychainProfile}" PlaceholderText="例如 WarrenqF1-notary" IsVisible="{Binding IsMacOSSelected}" />
                     <TextBlock Text="{Binding SigningSettingsStatus}" TextWrapping="Wrap" IsVisible="{Binding IsMacOSSelected}" />
                     <TextBlock Text="请在 Mac 钥匙串安装证书，用 xcrun notarytool store-credentials 创建配置。这里只填写配置名称。应用和 DMG 均会签名、公证并验证票据。" TextWrapping="Wrap" IsVisible="{Binding IsMacOSSelected}" />
-                    <Button IsVisible="{Binding IsMacOSSelected}" Content="继续公证" Tag="notary" Click="RunTaskClicked" ToolTip.Tip="单选架构并填写原版本，继续未完成的 DMG 公证" />
-                    <Button Content="{Binding RunLabel}" IsEnabled="{Binding HasSelection}" Click="RunTaskClicked" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+                    <Button IsVisible="{Binding IsMacOSSelected}" IsEnabled="{Binding CanStartPackaging}" Content="继续公证" Tag="notary" Click="RunTaskClicked" ToolTip.Tip="单选架构并填写原版本，继续未完成的 DMG 公证" />
+                    <Button x:Name="StartPackagingButton" Content="{Binding RunLabel}" IsEnabled="{Binding CanStartPackaging}" Click="RunTaskClicked" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
                 </StackPanel>
             </ScrollViewer>
             <Grid Grid.Column="1" RowDefinitions="Auto,Auto,Auto,Auto,*,Auto" RowSpacing="8">

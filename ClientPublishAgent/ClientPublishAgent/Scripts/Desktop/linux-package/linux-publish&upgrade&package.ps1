@@ -27,6 +27,7 @@ $publishAotEnabled = $PublishAot -eq "true"
 . (Join-Path $PSScriptRoot "linux-common.ps1")
 . (Join-Path (Split-Path -Parent $PSScriptRoot) "publish-root-config.ps1")
 $RuntimeIdentifier = Get-LinuxRuntimeIdentifier -RuntimeIdentifier $RuntimeIdentifier
+if ($PackageType -ne 'installer') { [void](Get-DesktopUpgradeMetadata) }
 $OssHost = Confirm-DesktopOssHost $SourceDirectory $RuntimeIdentifier $OssHost $Beta
 $CurrentVersion = Read-LinuxSemanticVersion -Prompt "请输入当前版本号" -Value $CurrentVersion
 $NextVersion = Read-LinuxSemanticVersion -Prompt "请输入下一版本号" -Value $NextVersion

@@ -57,7 +57,8 @@ public sealed class PackagingProgress
         }
 
         if (!windows) Add(mac ? "生成 macOS 分发文件" : "生成 Linux 分发文件", 2);
-        if (plan.HasUpdate && !mac) Add("生成差分包", windows ? 290 : 150);
+        if (plan.FullOnly) Add("生成完整升级包", 60);
+        else if (plan.HasUpdate && !mac) Add("生成差分包", windows ? 290 : 150);
         if (mac)
         {
             if (!resume)

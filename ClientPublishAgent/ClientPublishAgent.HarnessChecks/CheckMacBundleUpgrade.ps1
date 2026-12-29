@@ -7,7 +7,11 @@ $updates = Join-Path $root 'OutputPatchPackage'
 $oldDeltaTool = $env:MAC_BINARY_DELTA_TOOL
 $oldBaseline = $env:MAC_DELTA_BASE_DMG
 New-Item -ItemType Directory -Path $mac, $staging, $updates | Out-Null
+$previousUpgradeType = $env:CLIENT_PUBLISH_UPGRADE_TYPE
+$previousDescription = $env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION
 try {
+	$env:CLIENT_PUBLISH_UPGRADE_TYPE = 'optional'
+	$env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION = "批量上传研报`n支持对比多家公司"
 	$env:MAC_BINARY_DELTA_TOOL = $null
 	$env:MAC_DELTA_BASE_DMG = $null
 	Copy-Item -LiteralPath (Join-Path $desktop 'mac-package/upgrade-mac.ps1') -Destination $mac
@@ -39,6 +43,8 @@ Set-Content -LiteralPath (Join-Path $OutputDirectory "WarrenqF1-$version-$Runtim
 	$first = Get-Content -LiteralPath $feed -Raw | ConvertFrom-Json -NoEnumerate
 	if ($first -isnot [array] -or $first.Count -ne 1) { throw 'First update must be a JSON array.' }
 	$record = $first[0]
+	if ($record.IsMandatory -isnot [bool] -or $record.IsMandatory -or
+		$record.Description -cne $env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION) { throw 'macOS 升级类型或简介不正确。' }
 	$payload = Join-Path $updates 'app_v1.0.0_to_v1.0.1.dmg'
 	if ($record.Url -ne 'https://example.test/osx-arm64/app_v1.0.0_to_v1.0.1.dmg' -or $record.Version -ne '1.0.1' -or
 		$record.Hash -ne (Get-FileHash -LiteralPath $payload).Hash) { throw 'Unexpected update manifest.' }
@@ -102,6 +108,8 @@ function New-MacBundleDelta {
 	Write-Host 'macOS complete bundle upgrade checks passed.'
 }
 finally {
+	$env:CLIENT_PUBLISH_UPGRADE_TYPE = $previousUpgradeType
+	$env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION = $previousDescription
 	$env:MAC_BINARY_DELTA_TOOL = $oldDeltaTool
 	$env:MAC_DELTA_BASE_DMG = $oldBaseline
 	if ((Resolve-Path -LiteralPath $root).Path -eq $root) { Remove-Item -LiteralPath $root -Recurse -Force }

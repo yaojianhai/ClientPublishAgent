@@ -14,7 +14,11 @@ function Invoke-InstallerProbe([string]$File, [string]$Arguments = '', [switch]$
 	if (($process.ExitCode -ne 0) -ne $ExpectFailure.IsPresent) { throw "测试安装程序退出码异常：$($process.ExitCode)" }
 }
 
+$previousUpgradeType = $env:CLIENT_PUBLISH_UPGRADE_TYPE
+$previousDescription = $env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION
 try {
+	$env:CLIENT_PUBLISH_UPGRADE_TYPE = 'optional'
+	$env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION = "批量上传研报`n支持对比多家公司"
 	[void][IO.Directory]::CreateDirectory($win)
 	Copy-Item -LiteralPath "$scripts/publish-root-config.ps1" -Destination $root
 	# 此用例隔离站点请求，真实入口校验由 CheckDesktopOssHost 覆盖。
@@ -133,6 +137,8 @@ FunctionEnd
 		}
 	}
 	if ((Test-Path "$beta/OldRelease") -or (Test-Path "$beta/OutputPatchPackage/oss_config.json")) { throw 'beta 创建了升级基线或清单。' }
+	# 同版本首发只建基线并生成安装包，跨版本无基线升级由组合发布测试覆盖。
+	$options.CurrentVersion = '1.0.2'
 	$options.NextVersion = '1.0.2'
 	$options.RootDirectory = $beta
 	& $entry @options -PackageType upgrade-installer
@@ -168,5 +174,7 @@ FunctionEnd
 	catch { if ($_.Exception.Message -notlike '*beta 自动升级配置*') { throw } }
 	Write-Host 'beta 安装包名称、输出隔离、升级配置和正式基线检查通过。'
 } finally {
+	$env:CLIENT_PUBLISH_UPGRADE_TYPE = $previousUpgradeType
+	$env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION = $previousDescription
 	if ([IO.Directory]::Exists($root)) { Remove-Item -LiteralPath $root -Recurse -Force }
 }

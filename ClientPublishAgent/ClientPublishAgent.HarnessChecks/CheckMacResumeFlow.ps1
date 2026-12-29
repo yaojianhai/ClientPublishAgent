@@ -5,7 +5,11 @@ $mac = Join-Path $test 'mac-package'
 $root = Join-Path $test 'osx-arm64'
 $stage = Join-Path $root 'StagingRelease'
 $pending = Join-Path $root ('.mac-notary-' + [guid]::NewGuid().ToString('N'))
+$previousUpgradeType = $env:CLIENT_PUBLISH_UPGRADE_TYPE
+$previousDescription = $env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION
 try {
+	$env:CLIENT_PUBLISH_UPGRADE_TYPE = 'optional'
+	$env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION = "批量上传研报`n支持对比多家公司"
 	New-Item -ItemType Directory -Path $mac,$stage,$pending -Force | Out-Null
 	foreach ($name in 'backup-staging-release.ps1','publish-root-config.ps1','publish-openclaw.ps1','complete-upgrade-installer.ps1') {
 		Copy-Item (Join-Path $scripts $name) -Destination $test
@@ -55,5 +59,7 @@ $state = @{Current=$CurrentVersion;Next=$NextVersion;Installer=$Installer}
 	}
 	Write-Host 'macOS combined release resume flow passed.'
 } finally {
+	$env:CLIENT_PUBLISH_UPGRADE_TYPE = $previousUpgradeType
+	$env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION = $previousDescription
 	if ((Resolve-Path -LiteralPath $test).Path -eq [IO.Path]::GetFullPath($test)) { Remove-Item -LiteralPath $test -Recurse -Force }
 }

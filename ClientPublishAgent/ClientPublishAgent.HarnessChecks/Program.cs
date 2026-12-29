@@ -176,9 +176,10 @@ try
         throw new InvalidOperationException("FAIL: missing configured environment variable accepted");
     }
     catch (InvalidOperationException ex) when (ex.Message.Contains("未找到指定的密钥环境变量")) { }
-    using var workspace = new HarnessWorkspace(new HarnessSettings(model.Endpoint, "fake-model", keyName, root), output.Enqueue);
+    using var workspace = new HarnessWorkspace(new HarnessSettings(model.Endpoint, "fake-model", keyName, root), output.Enqueue,
+        desktopPackagingOptionsProvider: SampleDesktopOptions);
     await File.WriteAllTextAsync(Path.Combine(root, "publish-config.json"), JsonSerializer.Serialize(new { RootDirectory = root }), ct);
-    await WriteScriptAsync(root, "Set-Content -Path (Join-Path $PSScriptRoot 'executed.txt') -Value 'ok'\nWrite-Output 'local-only-secret'\nexit 0", ct);
+    await WriteScriptAsync(root, "[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'executed.txt'), ($env:CLIENT_PUBLISH_UPGRADE_TYPE + '|' + $env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION))\nWrite-Output 'local-only-secret'\nexit 0", ct);
     await workspace.InitializeAsync(ct);
 
     model.EnqueueText("hello ", "stream");
@@ -209,6 +210,10 @@ finally
     Environment.SetEnvironmentVariable(keyName, null);
     Directory.Delete(root, true);
 }
+
+    static UpgradeInfo SampleUpgrade() => new("可选升级", "小Q 支持批量上传研报。\n支持对比 'A' 与 $B。");
+
+    static DesktopPackagingOptions SampleDesktopOptions() => new("x64", true, "", "", Upgrade: SampleUpgrade());
 
     static void CheckScriptManager()
     {
@@ -275,7 +280,7 @@ finally
         if (OperatingSystem.IsWindows())
         {
             File.WriteAllText(Path.Combine(scripts, "win-package", "publish-upgrade-package-win-x64.ps1"), "");
-            var plugin = TaskCatalog.Get("windows-package").Prepare(new PluginRequest("windows-package", scripts, "win-x64", "1.0.0", "1.0.1", ""));
+            var plugin = TaskCatalog.Get("windows-package").Prepare(new PluginRequest("windows-package", scripts, "win-x64", "1.0.0", "1.0.1", "", Upgrade: SampleUpgrade()));
             var hostArgument = plugin.Arguments.ToList().IndexOf("-OssHost");
             Check(hostArgument >= 0 && plugin.Arguments[hostArgument + 1] == "https://updates.example.test/new/path/win-x64",
                 "manual and agent desktop plugin passes the resolved address to the script");
@@ -283,7 +288,7 @@ finally
             foreach (var beta in new[] { false, true })
             {
                 var args = TaskCatalog.Get("windows-package").Prepare(new PluginRequest("windows-package", scripts,
-                    "win-x64", "1.0.0", "1.0.1", "", UseProductionArtifacts: production, Beta: beta)).Arguments.ToList();
+                    "win-x64", "1.0.0", "1.0.1", "", UseProductionArtifacts: production, Beta: beta, Upgrade: SampleUpgrade())).Arguments.ToList();
                 var expected = beta ? "https://beta.example.test/feed" : "https://updates.example.test/new/path";
                 Check(args.Contains("-Beta") == beta && args.Contains("-ArtifactEnvironment") == production &&
                     (!production || args[args.IndexOf("-ArtifactEnvironment") + 1] == "Production"), "依赖环境与发布渠道应独立传递");
@@ -369,6 +374,9 @@ finally
                 manual.NotaryKeychainProfile = "test notary profile";
                 Check(provider() == new DesktopPackagingOptions("arm64", false, "test signing identity", "test notary profile"),
                     "main window passes current manual packaging settings to the agent");
+                manual.SelectedUpgradeType = SampleUpgrade().Type;
+                manual.UpgradeDescription = SampleUpgrade().Description;
+                Check(provider().Upgrade == SampleUpgrade(), "Agent 应读取手工页面选定的升级类型与简介");
                 manual.PublishAot = true;
                 manual.SelectedArchitecture = "x64";
                 Check(provider().PublishAot && provider().Architecture == "x64", "agent observes later manual setting changes");
@@ -415,6 +423,21 @@ finally
                             var manual = (MainView)manualTab.Content!;
                             var manualModel = (MainViewModel)manual.DataContext!;
                             manualModel.SelectedArchitecture = "x64";
+                            var type = manual.FindControl<ComboBox>("UpgradeTypeInput")!;
+                            var description = manual.FindControl<TextBox>("UpgradeDescriptionInput")!;
+                            var start = manual.FindControl<Button>("StartPackagingButton")!;
+                            Check(type.IsEffectivelyVisible && description.IsEffectivelyVisible && !start.IsEnabled &&
+                                type.SelectedItem is null, "含升级包时应主动选择升级类型");
+                            manualModel.SelectedReleaseType = "安装包";
+                            Check(!type.IsEffectivelyVisible && !description.IsEffectivelyVisible && start.IsEnabled,
+                                "只制作安装包时应隐藏且豁免升级信息");
+                            manualModel.SelectedReleaseType = "升级包";
+                            type.SetCurrentValue(ComboBox.SelectedItemProperty, "强制升级");
+                            Check(!start.IsEnabled, "仅选择升级类型时不能打包");
+                            description.SetCurrentValue(TextBox.TextProperty, "修复兼容性问题");
+                            Check(start.IsEnabled && manualModel.GetDesktopPackagingOptions().Upgrade == new UpgradeInfo("强制升级", "修复兼容性问题"),
+                                "手工页面选项应传递到打包配置");
+                            manualModel.SelectedReleaseType = "升级+安装包";
                             var environment = manual.FindControl<CheckBox>("UseProductionArtifactsInput")!;
                             var testCache = manualModel.CachePath;
                             Check(environment.IsEffectivelyVisible && environment.IsChecked == false &&
@@ -547,7 +570,7 @@ finally
     {
         foreach (var rid in new[] { "osx-arm64", "osx-x64" })
         {
-            var request = new PluginRequest("macos-package", root, rid, "1.0.0", "1.0.1", "");
+            var request = new PluginRequest("macos-package", root, rid, "1.0.0", "1.0.1", "", Upgrade: SampleUpgrade());
             foreach (var (identity, profile) in new[] { ("", ""), ("id", " "), ("", "profile"), ("-", "profile") })
             {
                 try
@@ -564,7 +587,7 @@ finally
             File.WriteAllText(Path.Combine(old, "generalupdate.manifest.json"), "legacy");
             File.WriteAllText(Path.Combine(updates, "patch_v1.0.1_to_v1.0.2.zip"), "legacy");
             Check(PackagingVersionReader.GetLatestPatchVersions(folder) is null, "Mac ignores the old patch and baseline");
-            var plan = DesktopReleasePlan.Create(new PluginCommand("pwsh", [], root, folder), rid, "1.0.0", "1.0.1", "upgrade");
+            var plan = DesktopReleasePlan.Create(new PluginCommand("pwsh", [], root, folder, Upgrade: SampleUpgrade()), rid, "1.0.0", "1.0.1", "upgrade");
             Check(plan.HasUpdate && !plan.HasBaseline, "macOS always uses app bundles");
             File.WriteAllText(Path.Combine(updates, "app_v1.0.0_to_v1.0.1.dmg"), "signed fixture");
             Check(PackagingVersionReader.GetLatestPatchVersions(folder) == ("1.0.1", "1.0.2"), "Mac reads DMG history");
@@ -641,6 +664,38 @@ finally
             var alternateArchitecture = expectedArchitecture == "x64" ? "arm64" : "x64";
             viewModel.SelectedArchitecture = alternateArchitecture;
             Check(viewModel.SelectedArchitecture == alternateArchitecture, "manual packaging architecture can be selected");
+            Check(viewModel.RequiresUpgradeInfo && !viewModel.CanStartPackaging && viewModel.GetDesktopPackagingOptions().Upgrade is null,
+                "升级加安装包默认不预选升级类型");
+            viewModel.SelectedReleaseType = "安装包";
+            Check(!viewModel.RequiresUpgradeInfo && viewModel.CanStartPackaging, "安装包无需升级信息");
+            viewModel.SelectedReleaseType = "升级包";
+            viewModel.UpgradeDescription = "测试简介";
+            Check(!viewModel.CanStartPackaging, "仅填写升级简介不能开始打包");
+            viewModel.SelectedUpgradeType = "可选升级";
+            viewModel.UpgradeDescription = " \n\t";
+            Check(!viewModel.CanStartPackaging, "升级简介不能全为空白");
+            viewModel.UpgradeDescription = "  " + SampleUpgrade().Description + " ";
+            Check(viewModel.CanStartPackaging && viewModel.GetDesktopPackagingOptions().Upgrade == SampleUpgrade(),
+                "清理简介首尾空白并保留换行");
+            viewModel.X64.Selected = viewModel.Arm64.Selected = false;
+            Check(!viewModel.CanStartPackaging, "填写升级信息后仍需选择架构");
+
+            var request = new PluginRequest("windows-package", AppContext.BaseDirectory, "win-x64", "1.0.0", "1.0.1", "");
+            foreach (var package in new[] { "upgrade", "upgrade-installer" })
+            {
+                foreach (var invalid in new UpgradeInfo?[] { null, new("未知类型", "测试简介"), new("强制升级", " \n\t") })
+                {
+                    try
+                    {
+                        TaskCatalog.ValidateRequest(request with { PackageType = package, Upgrade = invalid });
+                        throw new Exception("插件接受了缺失或无效的升级信息");
+                    }
+                    catch (InvalidOperationException) { }
+                }
+                TaskCatalog.ValidateRequest(request with { PackageType = package, Upgrade = SampleUpgrade() });
+            }
+            TaskCatalog.ValidateRequest(request with { PackageType = "installer" });
+            TaskCatalog.ValidateRequest(request with { Task = "marketserver", RuntimeIdentifier = "linux-x64" });
             Console.WriteLine("Manual packaging native target checks passed.");
         }
         finally { await viewModel.CloseAsync(); }
@@ -649,7 +704,7 @@ finally
     static void CheckPackagingProgress(DesktopReleasePlan first, string root)
     {
         var directory = Directory.CreateDirectory(Path.Combine(root, "timings")).FullName;
-        var upgrade = first with { HasBaseline = true };
+        var upgrade = first with { Current = "1.0.1", HasBaseline = true };
         var full = upgrade with { Type = "upgrade-installer" };
         PackagingProgress Create(DesktopReleasePlan plan, bool batch = false, bool resume = false) =>
             new(plan, true, batch, resume, false, false, true, directory);
@@ -780,17 +835,19 @@ finally
             param($RuntimeIdentifier,$RootDirectory,$CurrentVersion,$NextVersion,$OssHost,$BackupStagingRelease)
             if (!$OssHost.EndsWith('/' + $RuntimeIdentifier)) { throw 'wrong update URL' }
             Set-Content (Join-Path $env:CLIENT_PUBLISH_SOURCE_DIRECTORY "$RuntimeIdentifier-version") "$CurrentVersion/$NextVersion"
+            [IO.File]::WriteAllText((Join-Path $env:CLIENT_PUBLISH_SOURCE_DIRECTORY "$RuntimeIdentifier-info"),
+                ($env:CLIENT_PUBLISH_UPGRADE_TYPE + '|' + $env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION))
             """, token);
         var shell = PowerShellTaskRunner.ResolvePowerShell();
         PluginCommand Make(string rid, string current, bool production = false)
         {
-            var request = new PluginRequest("windows-package", scripts, rid, current, "1.0.3", "", source, "upgrade", UseProductionArtifacts: production);
+            var request = new PluginRequest("windows-package", scripts, rid, current, "1.0.3", "", source, "upgrade", UseProductionArtifacts: production, Upgrade: SampleUpgrade());
             if (OperatingSystem.IsWindows()) return TaskCatalog.Get(request.Task).Prepare(request);
             var path = Path.Combine(win, "publish-upgrade-package-win-x64.ps1");
             var target = TaskCatalog.GetDesktopOutputRoot(request.Task, scripts, rid);
             return new PluginCommand(shell, ["-NoProfile", "-File", path, "-RuntimeIdentifier", rid, "-RootDirectory", target,
                 "-SourceDirectory", source, "-CurrentVersion", current, "-NextVersion", request.NextVersion, "-PackageType", "upgrade",
-                "-OssHost", "https://example.test/" + rid, "-ArtifactEnvironment", production ? "Production" : "Test"], win, target, path, source, production);
+                "-OssHost", "https://example.test/" + rid, "-ArtifactEnvironment", production ? "Production" : "Test"], win, target, path, source, production, Upgrade: request.Upgrade);
         }
         var x64 = Make("win-x64", "1.0.1");
         var arm64 = Make("win-arm64", "1.0.2");
@@ -799,6 +856,7 @@ finally
             var request = new PluginRequest("windows-package", scripts, "win-x64", "1.0.1", "1.0.3", "", source, "installer", Beta: true);
             var plugin = TaskCatalog.Get(request.Task);
             var beta = plugin.Prepare(request);
+            Check(plugin.Prepare(request with { Upgrade = SampleUpgrade() }).Upgrade is null, "仅安装包时应忽略上次的升级信息");
             Check(beta.Beta && beta.Arguments.Contains("-Beta") && !x64.Arguments.Contains("-Beta"), "beta 参数仅传给测试版");
             Check(beta.OutputRoot == Path.Combine(root, "publish-Beta", "win-x64") &&
                 beta.Arguments.SkipWhile(arg => arg != "-RootDirectory").Skip(1).First() == beta.OutputRoot,
@@ -814,12 +872,16 @@ finally
             File.WriteAllText(Path.Combine(betaBaseline.FullName, "generalupdate.manifest.json"), """{"clientVersion":"1.0.3","channel":"beta"}""");
             foreach (var kind in new[] { "upgrade", "upgrade-installer" })
             {
-                var combined = plugin.Prepare(request with { PackageType = kind, CurrentVersion = "1.0.3", NextVersion = "1.0.4" });
+                var combined = plugin.Prepare(request with { PackageType = kind, CurrentVersion = "1.0.3", NextVersion = "1.0.4", Upgrade = SampleUpgrade() });
                 Check(combined.OutputRoot == beta.OutputRoot && combined.Arguments.Contains(WindowsPublishConfigStore.DefaultTestOssHost + "/win-x64"), "beta 应传递测试版的地址");
                 Check(DesktopReleasePlan.Create(combined, "win-x64", "1.0.3", "1.0.4", kind).HasUpdate, "beta 应使用独立基线生成升级包");
             }
         }
-        var firstPlan = DesktopReleasePlan.Create(x64, "win-x64", "1.0.1", "1.0.3", "upgrade");
+        var fullOnly = DesktopReleasePlan.Create(x64, "win-x64", "1.0.0", "1.0.3", "upgrade");
+        Check(fullOnly.FullOnly && fullOnly.HasUpdate, "新目录跨版本发布必须生成完整升级包");
+        try { fullOnly.Verify(new CollectingProgress()); throw new Exception("缺少完整升级包时误报成功"); }
+        catch (InvalidDataException) { }
+        var firstPlan = DesktopReleasePlan.Create(x64, "win-x64", "1.0.3", "1.0.3", "upgrade");
         CheckPackagingProgress(firstPlan, root);
         try { firstPlan.Verify(new CollectingProgress()); throw new Exception("missing baseline was accepted"); }
         catch (InvalidDataException) { }
@@ -883,6 +945,8 @@ finally
         Check(result == (0, 0) && File.ReadAllLines(runs).SequenceEqual(["pull", "openclaw-release.tgz", "node_modules.7z"]),
             "one pull and two shared downloads, concurrent architecture workers: " + log.Text);
         string Read(string file) => File.ReadAllText(Path.Combine(source, file)).Trim();
+        Check(Read("win-x64-info") == "optional|" + SampleUpgrade().Description && Read("win-arm64-info") == Read("win-x64-info"),
+            "并行打包的两个子进程都应收到升级类型和多行简介");
         Check(Read("win-x64") == Path.Combine(root, "publish", "OpenClaw") &&
             Read("win-x64") == Read("win-arm64") && Read("win-x64-version") == "1.0.1/1.0.3" &&
             Read("win-arm64-version") == "1.0.2/1.0.3", "shared cache and independent versions");
@@ -1105,11 +1169,11 @@ finally
         await File.WriteAllTextAsync(Path.Combine(win, "publish-upgrade-package-win-x64.ps1"),
             "param($CurrentVersion,$NextVersion,$SourceDirectory,$RuntimeIdentifier,$PackageType,$PublishAot,$OssHost,$RefreshOpenClaw,$RefreshNodeModules,$ArtifactEnvironment='Test',$RootDirectory,[switch]$Beta)\n" +
             "if (Test-Path -LiteralPath (Join-Path $SourceDirectory 'diagnostic-failure')) { Write-Output ('x' * 20000); [Console]::Error.WriteLine((Get-Content -Raw -LiteralPath (Join-Path $SourceDirectory 'diagnostic-failure'))); exit 7 }\n" +
-            "@{ current=$CurrentVersion; next=$NextVersion; source=$SourceDirectory; runtime=$RuntimeIdentifier; package=$PackageType; aot=$PublishAot; host=$OssHost; openclaw=$RefreshOpenClaw; node=$RefreshNodeModules; environment=$ArtifactEnvironment; root=$RootDirectory; beta=$Beta.IsPresent; pathFirst=($env:PATH -split [IO.Path]::PathSeparator)[0] } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $SourceDirectory 'executed.json')\n", token);
+            "@{ upgradeType=$env:CLIENT_PUBLISH_UPGRADE_TYPE; description=$env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION; current=$CurrentVersion; next=$NextVersion; source=$SourceDirectory; runtime=$RuntimeIdentifier; package=$PackageType; aot=$PublishAot; host=$OssHost; openclaw=$RefreshOpenClaw; node=$RefreshNodeModules; environment=$ArtifactEnvironment; root=$RootDirectory; beta=$Beta.IsPresent; pathFirst=($env:PATH -split [IO.Path]::PathSeparator)[0] } | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $SourceDirectory 'executed.json')\n", token);
         var logs = new ConcurrentQueue<string>();
         var profile = new AgentProfile { Name = "Packaging skill", Endpoint = model.Endpoint, Model = "fake-model", KeyEnvironmentVariable = keyName,
             WorkspaceRoot = root, ScriptsDirectory = scripts, Packaging = true };
-        var options = new DesktopPackagingOptions("x64", false, "", "");
+        var options = new DesktopPackagingOptions("x64", false, "", "", Upgrade: SampleUpgrade());
         using var workspace = new HarnessWorkspace(new HarnessSettings(profile.Endpoint, profile.Model, keyName, scripts, profile), logs.Enqueue, () => source, () => scripts, () => options);
         await workspace.InitializeAsync(token);
 
@@ -1120,6 +1184,8 @@ finally
             approval.Details.Contains("Native AOT：关闭") && approval.Details.Contains("https://prod.test/updates/win-x64") &&
             approval.Details.Contains("https://repo.gildata.com:443/artifactory/Release_local/WarrenqF1/Updates/win-x64/yyyyMM.dd.NNN/") && approval.Details.Contains(sharedCache),
             "skill shows the upload destination, shared configuration, initial versions and cached artifacts by default");
+        Check(approval.Details.Contains(SampleUpgrade().Type) && approval.Details.Contains("小Q 支持批量上传研报。"),
+            "审批应展示升级类型和简介");
         Check(!File.Exists(resultFile), "skill does not execute before approval");
         Check(model.Requests.Last().Contains("publish_latest_desktop_packages"), "built-in skill is exposed to the model");
         model.EnqueueText("done");
@@ -1132,6 +1198,9 @@ finally
                 result.RootElement.GetProperty("source").GetString() == source && result.RootElement.GetProperty("openclaw").GetString() == "false" &&
                 result.RootElement.GetProperty("node").GetString() == "false" && result.RootElement.GetProperty("aot").GetString() == "false" &&
                 result.RootElement.GetProperty("host").GetString() == "https://prod.test/updates/win-x64", "approved skill passes shared settings and default download choices");
+            Check(result.RootElement.GetProperty("upgradeType").GetString() == "optional" &&
+                result.RootElement.GetProperty("description").GetString() == SampleUpgrade().Description,
+                "Agent 打包子进程应保留中文、引号、换行和特殊字符");
             Check(result.RootElement.GetProperty("pathFirst").GetString() == (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)[0],
                 "agent inherits the same PATH as manual packaging");
         }
@@ -1163,7 +1232,13 @@ finally
         Check(await File.ReadAllTextAsync(resultFile, token) == beforeAotChange && logs.Any(s => s.Contains("changed after approval")),
             "changing the manual AOT option after approval blocks stale execution");
 
-        options = options with { UseProductionArtifacts = true };
+        model.EnqueueTool("publish_latest_desktop_packages", new { });
+        approval = (await workspace.SendAsync("发布", cancellationToken: token)).Approvals.Single();
+        options = options with { Upgrade = new("可选升级", "审批后更改的简介") };
+        model.EnqueueText("not executed");
+        await workspace.DecideAsync(approval.Id, true, cancellationToken: token);
+        Check(await File.ReadAllTextAsync(resultFile, token) == beforeAotChange, "审批后更改简介必须重新确认");
+        options = options with { UseProductionArtifacts = true, Upgrade = SampleUpgrade() };
         foreach (var choice in new[] { (Open: true, Node: false), (Open: false, Node: true), (Open: true, Node: true) })
         {
             model.EnqueueTool("publish_latest_desktop_packages", new { downloadOpenClaw = choice.Open, downloadNodeModules = choice.Node });
@@ -1215,7 +1290,7 @@ finally
             (Next: "1.2.0", Architecture: "x86", Error: "CPU 架构"),
             (Next: "1.2.0", Architecture: "mips,x64", Error: "CPU 架构") })
         {
-            using var invalidWorkspace = new HarnessWorkspace(new HarnessSettings(profile.Endpoint, profile.Model, keyName, scripts, profile), logs.Enqueue, () => source, () => scripts);
+            using var invalidWorkspace = new HarnessWorkspace(new HarnessSettings(profile.Endpoint, profile.Model, keyName, scripts, profile), logs.Enqueue, () => source, () => scripts, () => options);
             await invalidWorkspace.InitializeAsync(token);
             model.EnqueueTool("publish_latest_desktop_packages", new { nextVersion = invalid.Next, architecture = invalid.Architecture });
             try
@@ -1322,6 +1397,7 @@ finally
         await File.WriteAllTextAsync(Path.Combine(win, "publish-config.json"), JsonSerializer.Serialize(new { LinuxRootDirectory = outputRoot }), token);
         await File.WriteAllTextAsync(Path.Combine(linux, "linux-publish&upgrade&package.ps1"),
             "param($CurrentVersion,$NextVersion,$SourceDirectory,$RuntimeIdentifier,$PackageType,$PublishAot,$OssHost,$RootDirectory,$RefreshOpenClaw,$RefreshNodeModules)\n" +
+            "if ($env:CLIENT_PUBLISH_UPGRADE_TYPE -cne 'mandatory' -or $env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION -cne '修复兼容性问题') { exit 8 }\n" +
             "Add-Content -LiteralPath (Join-Path $SourceDirectory 'runs.txt') -Value \"$RuntimeIdentifier|$CurrentVersion|$NextVersion|$PackageType|$RefreshOpenClaw|$RefreshNodeModules\"\n" +
             "if (Test-Path -LiteralPath (Join-Path $SourceDirectory ('fail-' + $RuntimeIdentifier))) { exit 7 }\n" +
             "$patch = Join-Path $RootDirectory 'OutputPatchPackage'; New-Item -ItemType Directory -Force -Path $patch | Out-Null\n" +
@@ -1336,7 +1412,7 @@ finally
         var profile = new AgentProfile { Name = "Multi packaging", Endpoint = model.Endpoint, Model = "fake-model", KeyEnvironmentVariable = keyName,
             WorkspaceRoot = root, Packaging = true };
         var logs = new ConcurrentQueue<string>();
-        var options = new DesktopPackagingOptions("arm64", false, "", "");
+        var options = new DesktopPackagingOptions("arm64", false, "", "", Upgrade: new("强制升级", "修复兼容性问题"));
         using var workspace = new HarnessWorkspace(new HarnessSettings(profile.Endpoint, profile.Model, keyName, "", profile), logs.Enqueue, () => source, () => scripts, () => options);
         await workspace.InitializeAsync(token);
         var runs = Path.Combine(source, "runs.txt");
@@ -1526,7 +1602,8 @@ finally
 
         var profile = new AgentProfile { Name = "Interactive", Endpoint = model.Endpoint, Model = "fake-model", KeyEnvironmentVariable = keyName,
             WorkspaceRoot = root, ScriptsDirectory = root, Terminal = true, Packaging = true };
-        using var workspace = new HarnessWorkspace(new HarnessSettings(profile.Endpoint, profile.Model, keyName, "", profile), output.Report);
+        using var workspace = new HarnessWorkspace(new HarnessSettings(profile.Endpoint, profile.Model, keyName, "", profile), output.Report,
+            desktopPackagingOptionsProvider: SampleDesktopOptions);
         var inputAvailable = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         workspace.ScriptInputAvailabilityChanged += available => { if (available) inputAvailable.TrySetResult(); };
         await workspace.InitializeAsync(token);
@@ -1545,7 +1622,7 @@ finally
         await File.WriteAllTextAsync(Path.Combine(root, "publish-root-config.ps1"), "", token);
         await File.WriteAllTextAsync(Path.Combine(pluginRoot, "publish-config.json"), JsonSerializer.Serialize(new { RootDirectory = root }), token);
         await File.WriteAllTextAsync(Path.Combine(pluginRoot, "publish-upgrade-package-win-x64.ps1"),
-            "param($CurrentVersion,$NextVersion,$OssHost)\n$v = Read-Host 'Plugin prompt'\nSet-Content -LiteralPath 'plugin-answer.txt' -Value $v", token);
+            "param($CurrentVersion,$NextVersion,$OssHost)\n$v = Read-Host 'Plugin prompt'\n[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'plugin-answer.txt'), ($v + '|' + $env:CLIENT_PUBLISH_UPGRADE_TYPE + '|' + $env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION))", token);
         var pluginReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         workspace.ScriptInputAvailabilityChanged += available => { if (available) pluginReady.TrySetResult(); };
         model.EnqueueTool("run_task_plugin", new { task = "windows-package", runtimeIdentifier = "win-x64", currentVersion = "1.0.0", nextVersion = "1.0.1", ossHost = "" });
@@ -1556,7 +1633,8 @@ finally
         await WaitForOutputAsync(output, "Plugin prompt", token);
         await workspace.SendScriptInputAsync("plugin-confirmed", token);
         await plugin;
-        Check((await File.ReadAllTextAsync(Path.Combine(pluginRoot, "plugin-answer.txt"), token)).Trim() == "plugin-confirmed", "approved packaging plugin receives user input");
+        Check((await File.ReadAllTextAsync(Path.Combine(pluginRoot, "plugin-answer.txt"), token)).Trim() == "plugin-confirmed|optional|" + SampleUpgrade().Description,
+            "审批后的插件应收到交互输入及本次升级信息");
         Check(!model.Requests.Last().Contains("plugin-confirmed"), "packaging input is not sent to model");
         Console.WriteLine("PASS: interactive PowerShell and batch input, cancellation and model isolation");
     }
@@ -3104,14 +3182,14 @@ finally
             File.WriteAllText(Path.Combine(scripts, "publish-upgrade-package-win-x64.ps1"), "exit 0");
             File.WriteAllText(Path.Combine(scripts, "publish-config.json"), JsonSerializer.Serialize(new { RootDirectory = root }));
             var injection = "https://host/'; Write-Output 'injected";
-            var command = TaskCatalog.Get("windows-package").Prepare(new PluginRequest("windows-package", root, "win-x64", "1.0.0", "1.0.1", injection));
+            var command = TaskCatalog.Get("windows-package").Prepare(new PluginRequest("windows-package", root, "win-x64", "1.0.0", "1.0.1", injection, Upgrade: SampleUpgrade()));
             var hostIndex = command.Arguments.ToList().IndexOf("-OssHost");
             Check(hostIndex >= 0 && command.Arguments.ElementAtOrDefault(hostIndex + 1) == injection &&
                 command.Arguments.Count(arg => arg == injection) == 1 && !command.Arguments.Contains("-Command"),
                 "plugin parameters use argument boundaries, not shell interpolation");
             var aotIndex = command.Arguments.ToList().IndexOf("-PublishAot");
             Check(aotIndex >= 0 && command.Arguments[aotIndex + 1] == "true", "manual packaging defaults to Native AOT");
-            var nonAotCommand = TaskCatalog.Get("windows-package").Prepare(new PluginRequest("windows-package", root, "win-x64", "1.0.0", "1.0.1", "", PublishAot: false));
+            var nonAotCommand = TaskCatalog.Get("windows-package").Prepare(new PluginRequest("windows-package", root, "win-x64", "1.0.0", "1.0.1", "", PublishAot: false, Upgrade: SampleUpgrade()));
             aotIndex = nonAotCommand.Arguments.ToList().IndexOf("-PublishAot");
             Check(aotIndex >= 0 && nonAotCommand.Arguments[aotIndex + 1] == "false", "manual packaging forwards the non-AOT selection");
             try { TaskCatalog.Get("linux-package").Prepare(new PluginRequest("linux-package", root, "linux-x64", "1.0.0", "1.0.1", "")); throw new Exception("FAIL: Linux packaging started on Windows"); }
@@ -3243,7 +3321,7 @@ static async Task CheckHarnessAsync(HarnessWorkspace workspace, FakeModel model,
     approval = await RequestApprovalAsync();
     model.EnqueueText("done");
     await workspace.DecideAsync(approval.Id, true, cancellationToken: ct);
-    Check(File.Exists(marker), "approval executes script");
+    Check(File.ReadAllText(marker) == "optional|" + SampleUpgrade().Description, "旧版 Windows 任务应透传本次升级信息");
     Check(output.Any(s => s.Contains("local-only-secret")), "script output captured locally");
     Check(!model.Requests.Any(s => s.Contains("local-only-secret")), "script output not sent to model");
     File.Delete(marker);

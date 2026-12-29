@@ -11,7 +11,11 @@ function Expect-Failure([scriptblock]$Action,[string]$Message) {
 	throw "未出现预期失败 $Message"
 }
 function realpath { $global:LASTEXITCODE=0; [IO.Path]::GetFullPath($args[-1]) }
+$previousUpgradeType = $env:CLIENT_PUBLISH_UPGRADE_TYPE
+$previousDescription = $env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION
 try {
+	$env:CLIENT_PUBLISH_UPGRADE_TYPE = 'optional'
+	$env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION = "批量上传研报`n支持对比多家公司"
 	New-Item -ItemType Directory -Path $win,$linux | Out-Null
 	foreach ($name in 'publish-root-config.ps1','backup-staging-release.ps1','publish-openclaw.ps1','complete-upgrade-installer.ps1') {
 		Copy-Item -LiteralPath (Join-Path $scripts $name) -Destination $root
@@ -61,7 +65,7 @@ if ($BundleIdentifier -ne 'com.example.f1') { throw '丢失 BundleIdentifier' }
 Copy-Item (Join-Path $PublishDirectory 'new.txt') (Join-Path $OutputDirectory 'test.deb')
 '@
 	foreach ($rid in 'win-x64','linux-x64') {
-		foreach ($scenario in 'success','retry') {
+		foreach ($scenario in 'success','retry','full') {
 			$target=Join-Path $root "$rid-$scenario"
 			$steps=Join-Path $target 'steps'
 			$patches=Join-Path $target 'OutputPatchPackage'
@@ -70,11 +74,12 @@ Copy-Item (Join-Path $PublishDirectory 'new.txt') (Join-Path $OutputDirectory 't
 			$stage=Join-Path $target 'StagingRelease'
 			$old=Join-Path $target 'OldRelease'
 			New-Item -ItemType Directory -Path $old,(Join-Path $stage 'update') -Force | Out-Null
-			Set-Content (Join-Path $old 'generalupdate.manifest.json') '{"clientVersion":"1.0.1"}'
+			if ($scenario -ne 'full') { Set-Content (Join-Path $old 'generalupdate.manifest.json') '{"clientVersion":"1.0.1"}' }
 			$ext=if ($rid -eq 'win-x64') { '.exe' } else { '' }
 			foreach ($file in "WarrenqF1.Desktop$ext","update/WarrenqF1.Updater$ext",'new.txt') { Set-Content (Join-Path $stage $file) 'original' }
 			Set-Content (Join-Path $stage 'update-settings.json') '{}'
 			$opts=@{RuntimeIdentifier=$rid;CurrentVersion='1.0.1';NextVersion='1.0.2';RootDirectory=$target;OssHost="https://example.test/$rid"}
+			if ($scenario -eq 'full') { $opts.CurrentVersion = '1.0.0' }
 			if ($rid -eq 'win-x64') {
 				$wrapper=Join-Path $win 'upgrade-win-x64.ps1'
 				$opts.PackageType='upgrade-installer'
@@ -94,6 +99,17 @@ Copy-Item (Join-Path $PublishDirectory 'new.txt') (Join-Path $OutputDirectory 't
 			Set-Content (Join-Path $target 'blockUpload') '1'
 			Expect-Failure { & $wrapper @opts } '模拟上传失败'
 			if ((Test-Path $steps) -or !(Test-Path $upload) -or (Test-Path $output)) { throw '上传失败仍执行安装包' }
+			if ($scenario -eq 'full') {
+				$zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $patches "$rid-1.0.2.zip"))
+				try {
+					if ($zip.Entries.Count -ne 2 -or !$zip.GetEntry('full_v1.0.2.zip')) { throw '无基线升版必须交付完整包和清单。' }
+					$reader = [IO.StreamReader]::new($zip.GetEntry('oss_config.json').Open())
+					try { $records = @($reader.ReadToEnd() | ConvertFrom-Json) } finally { $reader.Dispose() }
+					if ($records.Count -ne 1 -or $records[0].Deltas.Count -or $records[0].PacketName -cne 'full_v1.0.2' -or
+						$records[0].IsMandatory -ne $false -or $records[0].Description -cne $env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION -or
+						$records[0].Url -cne "https://example.test/$rid/full_v1.0.2.zip") { throw '完整升级清单不符合预期。' }
+				} finally { $zip.Dispose() }
+			}
 			[IO.File]::Delete((Join-Path $target 'blockUpload'))
 			Set-Content (Join-Path $target 'blockInstaller') '1'
 			Expect-Failure { & $uploader @again } '模拟安装失败'
@@ -107,5 +123,7 @@ Copy-Item (Join-Path $PublishDirectory 'new.txt') (Join-Path $OutputDirectory 't
 		Write-Host "$rid 组合任务顺序与失败重试通过"
 	}
 } finally {
+	$env:CLIENT_PUBLISH_UPGRADE_TYPE = $previousUpgradeType
+	$env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION = $previousDescription
 	if ((Resolve-Path -LiteralPath $root).Path -ceq [IO.Path]::GetFullPath($root)) { Remove-Item -LiteralPath $root -Recurse -Force }
 }

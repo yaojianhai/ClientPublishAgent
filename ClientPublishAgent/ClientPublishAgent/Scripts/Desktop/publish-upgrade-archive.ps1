@@ -38,8 +38,18 @@ function Assert-MacUpgradeImage([string]$Path, [bool]$FullImage) {
 # 归档只公开最新目标，历史差分放在扩展字段中，旧终端仍能识别单条完整升级记录。
 function New-DeliveryManifest($History, $Record, $Files) {
 	$steps = [Collections.Generic.List[object]]::new()
+	$lastMandatory = $null
 	foreach ($entry in $History) {
 		if ([version]$entry.Version -gt [version]$NextVersion) { throw '不能用旧版本覆盖较新的升级清单。' }
+		# 交付只保留最新全量包。缺少差分文件的版本仍参与强制升级判定，旧记录默认强制。
+		$prior = $entry.LastMandatoryVersion
+		if ($prior -and [version]$prior -lt [version]$NextVersion -and [version]$prior -gt $lastMandatory) {
+			$lastMandatory = [version]$prior
+		}
+		if ([version]$entry.Version -lt [version]$NextVersion -and [version]$entry.Version -gt $lastMandatory -and
+			($entry.IsMandatory -isnot [bool] -or $entry.IsMandatory)) {
+			$lastMandatory = [version]$entry.Version
+		}
 		if ($mac) {
 			$item = $entry.Delta
 			if (!$item) { continue }
@@ -61,6 +71,11 @@ function New-DeliveryManifest($History, $Record, $Files) {
 			$name = [IO.Path]::GetFileName(([Uri]$Record.Delta.Url).AbsolutePath)
 			Add-Member -InputObject $Record.Delta -NotePropertyName Size -NotePropertyValue ([IO.FileInfo]::new((Join-Path $directory $name)).Length) -Force
 		}
+	} elseif ($Record.PacketName -ceq "full_v$NextVersion") {
+		# 无旧基线时已在本次发布事务内生成完整包。归档时沿用原文件并由外层逐一校验摘要。
+		$full = $Record
+		$length = [IO.FileInfo]::new((Join-Path $directory "$($Record.PacketName).zip")).Length
+		if ($length -ne $Record.Size) { throw '完整升级包大小与清单不一致。' }
 	} else {
 		$source = Join-Path $RootDirectory 'OldRelease'
 		$manifest = [IO.File]::ReadAllText((Join-Path $source 'generalupdate.manifest.json')) | ConvertFrom-Json
@@ -88,6 +103,9 @@ function New-DeliveryManifest($History, $Record, $Files) {
 		$full.Url = [Uri]::new([Uri]$Record.Url,$name).AbsoluteUri
 		$full.Hash = $hash
 	}
+	if ($lastMandatory -and $Record.IsMandatory -is [bool]) {
+		Add-Member -InputObject $full -NotePropertyName LastMandatoryVersion -NotePropertyValue $lastMandatory.ToString() -Force
+	}
 	Add-Member -InputObject $full -NotePropertyName Size -NotePropertyValue $length -Force
 	Add-Member -InputObject $full -NotePropertyName Deltas -NotePropertyValue $steps.ToArray() -Force
 	if ($state.Beta) { Add-Member -InputObject $full -NotePropertyName Channel -NotePropertyValue 'beta' -Force }
@@ -98,14 +116,19 @@ function New-UpgradeArchive($Destination) {
 	Write-Host '[阶段] 压缩升级文件'
 	$feed = if ($mac) { 'mac_app_update.json' } else { 'oss_config.json' }
 	$packet = if ($mac) { "app_v${CurrentVersion}_to_v${NextVersion}.dmg" } else { "patch_v${CurrentVersion}_to_v${NextVersion}" }
-	$fileName = if ($mac) { $packet } else { "$packet.zip" }
 	$feedPath = Join-Path $directory $feed
 	Assert-UpgradeFile $feedPath
 	# 本地保留历史清单，交付时仅携带本次版本的二进制文件。
 	$bytes = [IO.File]::ReadAllBytes($feedPath)
 	$json = [Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xfeff).Trim()
 	if (-not $json.StartsWith('[')) { throw "升级清单必须为 JSON 数组：$feed" }
-	$entries = @(($json | ConvertFrom-Json) | Where-Object { $_.Version -ceq $NextVersion -and $_.PacketName -ceq $packet })
+	$history = @($json | ConvertFrom-Json)
+	$entries = @($history | Where-Object { $_.Version -ceq $NextVersion -and $_.PacketName -ceq $packet })
+	if (!$mac -and !$entries.Count -and $state.Format -eq 'plan-v2') {
+		$packet = "full_v$NextVersion"
+		$entries = @($history | Where-Object { $_.Version -ceq $NextVersion -and $_.PacketName -ceq $packet })
+	}
+	$fileName = if ($mac) { $packet } else { "$packet.zip" }
 	if ($entries.Count -ne 1) { throw "升级清单缺少唯一匹配记录：$packet" }
 	$record = $entries[0]
 	$files = [ordered]@{}
@@ -117,7 +140,7 @@ function New-UpgradeArchive($Destination) {
 	}
 
 	if ($state.Format -eq 'plan-v2') {
-		$delivery = New-DeliveryManifest ($json | ConvertFrom-Json) $record $files
+		$delivery = New-DeliveryManifest $history $record $files
 		$bytes = [Text.Encoding]::UTF8.GetBytes($delivery)
 	}
 	$temp = $Destination + '.' + [guid]::NewGuid().ToString('N') + '.tmp'

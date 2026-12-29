@@ -137,6 +137,8 @@ function xcrun {
 		}
 		Set-Content (Join-Path $patches $file) "test payload $rid"
 		$record = @{ Version='1.0.3'; PacketName=$packet; Url="https://example.test/$rid/$file"; Hash=(Get-FileHash (Join-Path $patches $file)).Hash }
+		$record.IsMandatory = $channel -eq 'beta'
+		$record.Description = "批量上传研报`n支持对比多家公司"
 		if ($rid -eq 'osx-arm64') {
 			$delta = Join-Path $patches 'delta'
 			Set-Content $delta 'delta contents'
@@ -205,6 +207,10 @@ function xcrun {
 			try { $delivery = @($reader.ReadToEnd() | ConvertFrom-Json) } finally { $reader.Dispose() }
 			if ($delivery.Count -ne 1 -or $delivery[0].Version -ne '1.0.3' -or (!$mac -and $delivery[0].PacketName -ne 'full_v1.0.3')) { throw '错误的交付清单' }
 			if (($delivery[0].Channel -ceq 'beta') -ne ($channel -eq 'beta')) { throw '交付清单的渠道错误。' }
+			if ($delivery[0].IsMandatory -isnot [bool] -or $delivery[0].IsMandatory -ne $record.IsMandatory -or
+				$delivery[0].Description -cne $record.Description -or $delivery[0].LastMandatoryVersion -cne '1.0.2') {
+				throw '交付清单缺少升级类型、简介或历史强制版本。'
+			}
 			foreach ($entry in $archive.Entries) {
 				if ($entry.FullName -eq $feed) { continue }
 				$stream = $entry.Open()

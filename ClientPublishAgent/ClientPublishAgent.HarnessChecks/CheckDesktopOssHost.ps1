@@ -3,7 +3,11 @@ $scripts = Join-Path (Split-Path -Parent $PSScriptRoot) "ClientPublishAgent/Scri
 $root = Join-Path ([System.IO.Path]::GetTempPath()) ("desktop-oss-check-" + [guid]::NewGuid().ToString("N"))
 $configDirectory = Join-Path $root "win-package"
 New-Item -ItemType Directory -Path $configDirectory -Force | Out-Null
+$previousUpgradeType = $env:CLIENT_PUBLISH_UPGRADE_TYPE
+$previousDescription = $env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION
 try {
+	$env:CLIENT_PUBLISH_UPGRADE_TYPE = 'optional'
+	$env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION = "批量上传研报`n支持对比多家公司"
 	Copy-Item -LiteralPath (Join-Path $scripts "publish-root-config.ps1") -Destination $root
 	Set-Content -LiteralPath (Join-Path $root 'publish-upgrade-archive.ps1') -Value @'
 param($RootDirectory,$RuntimeIdentifier,$CurrentVersion,$NextVersion)
@@ -17,9 +21,15 @@ Add-Content (Join-Path $RootDirectory 'uploads') "$RuntimeIdentifier-$NextVersio
 		$feed = Join-Path $patch "oss_config.json"
 		$first = [IO.File]::ReadAllText($feed) | ConvertFrom-Json -NoEnumerate
 		if ($first -isnot [array] -or $first.Count -ne 1) { throw "首次升级清单必须是 JSON 数组。" }
+		$env:CLIENT_PUBLISH_UPGRADE_TYPE = 'mandatory'
+		$env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION = '修复登录问题'
 		Set-Content -LiteralPath (Join-Path $Output "StagingRelease/sample.txt") -Value "newer"
 		& $UpgradeScript -CurrentVersion 1.0.1 -NextVersion 1.0.2 -RootDirectory $Output -BackupStagingRelease $false @Parameters
 		$history = [IO.File]::ReadAllText($feed) | ConvertFrom-Json -NoEnumerate
+		if ($history[0].IsMandatory -isnot [bool] -or $history[0].IsMandatory -or
+			$history[0].Description -cne "批量上传研报`n支持对比多家公司" -or
+			$history[1].IsMandatory -isnot [bool] -or !$history[1].IsMandatory -or
+			$history[1].Description -cne '修复登录问题') { throw '升级记录的类型或简介不正确。' }
 		$uploads = Get-Content -LiteralPath (Join-Path $Output 'uploads')
 		$rid = if ($IsWindows) { 'win-x64' } else { 'linux-x64' }
 		if (($uploads -join ',') -cne "$rid-1.0.1.zip,$rid-1.0.2.zip") { throw 'Missing or duplicate upload' }
@@ -141,5 +151,7 @@ Add-Content (Join-Path $RootDirectory 'uploads') "$RuntimeIdentifier-$NextVersio
 	}
 	Write-Host "桌面升级地址脚本检查通过。"
 } finally {
+	$env:CLIENT_PUBLISH_UPGRADE_TYPE = $previousUpgradeType
+	$env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION = $previousDescription
 	Remove-Item -LiteralPath $root -Recurse -Force
 }

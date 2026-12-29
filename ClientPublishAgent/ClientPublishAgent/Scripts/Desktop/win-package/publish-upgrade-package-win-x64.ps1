@@ -27,6 +27,7 @@ $upgradeScript = Join-Path $PSScriptRoot "upgrade-win-x64.ps1"
 . (Join-Path $PSScriptRoot "release-windows.ps1")
 if (-not $RootDirectory) { $RootDirectory = Get-WindowsPublishRootDirectory -RuntimeIdentifier $RuntimeIdentifier }
 . (Join-Path (Split-Path $PSScriptRoot) 'publish-root-config.ps1')
+if ($PackageType -ne 'installer') { [void](Get-DesktopUpgradeMetadata) }
 $OssHost = Confirm-DesktopOssHost $SourceDirectory $RuntimeIdentifier $OssHost $Beta
 if ($Beta) { $RootDirectory = Get-BetaPublishRoot $RootDirectory $RuntimeIdentifier }
 Assert-DesktopPublishRoot $RootDirectory $RuntimeIdentifier -Beta:$Beta

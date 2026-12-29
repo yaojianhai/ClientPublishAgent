@@ -1,6 +1,11 @@
 macOS 正式分发
 ==============
 
+制作升级包时，请先在手工打包页选择升级类型并填写升级简介。
+直接运行升级脚本时，将环境变量 CLIENT_PUBLISH_UPGRADE_TYPE 设为 mandatory（强制升级）
+或 optional（可选升级），将 CLIENT_PUBLISH_UPGRADE_DESCRIPTION 设为本次升级的非空简介。
+仅生成安装包或补传已有升级包时无须填写。
+
 安装包和升级包均须配置 Developer ID Application 证书和 notarytool 钥匙串配置。
 应用与 DMG 均需签名、公证、装订并验证票据。公证中断时可按下方说明恢复。
 输出目录 OutputPatchPackage 包含完整应用映像 app_v旧版本_to_v新版本.dmg、

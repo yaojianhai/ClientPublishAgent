@@ -21,6 +21,7 @@ $ErrorActionPreference = "Stop"
 $backupScript = Join-Path (Split-Path -Parent $PSScriptRoot) "backup-staging-release.ps1"
 . $backupScript
 . (Join-Path (Split-Path -Parent $PSScriptRoot) "publish-root-config.ps1")
+[void](Get-DesktopUpgradeMetadata)
 Assert-MacDistributionSettings $SigningIdentity $NotaryKeychainProfile
 if ([string]::IsNullOrWhiteSpace($RuntimeIdentifier)) {
 	$machineArchitecture = (& uname -m).Trim()

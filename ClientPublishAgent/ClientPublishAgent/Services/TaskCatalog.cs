@@ -7,10 +7,42 @@ using System.Text.RegularExpressions;
 namespace ClientPublishAgent.Services;
 
 public enum NativeHost { Windows, Linux, MacOS }
-public sealed record DesktopPackagingOptions(string Architecture, bool PublishAot, string SigningIdentity, string NotaryKeychainProfile, bool UseProductionArtifacts = false, bool Beta = false);
-public sealed record PluginRequest(string Task, string ScriptsRoot, string RuntimeIdentifier, string CurrentVersion, string NextVersion, string OssHost, string SourceDirectory = "", string PackageType = "upgrade-installer", bool PublishAot = true, string? SigningIdentity = null, string? NotaryKeychainProfile = null, bool? RefreshOpenClaw = null, bool? RefreshNodeModules = null, bool UseProductionArtifacts = false, bool Beta = false);
+
+public sealed record UpgradeInfo(string Type, string Description)
+{
+    public const string Mandatory = "强制升级";
+    public const string Optional = "可选升级";
+
+    public static string? ValidationError(string? type, string? description)
+    {
+        if (type is not (Mandatory or Optional)) return "请选择升级类型。";
+        if (string.IsNullOrWhiteSpace(description)) return "请填写升级简介，不能只输入空白字符。";
+        if (description.Contains('\0')) return "升级简介包含无效字符。";
+        return null;
+    }
+
+    public static UpgradeInfo Require(UpgradeInfo? info)
+    {
+        if (ValidationError(info?.Type, info?.Description) is { } message)
+            throw new InvalidOperationException("请在手工打包页面配置本次升级。" + message);
+        return info! with { Description = info.Description.Trim() };
+    }
+
+    public string Summary => $"升级类型　{Type}\n升级简介　{Description}";
+
+    // 为每个打包进程单独传值，多行简介和引号不参与 PowerShell 命令解析。
+    public static Dictionary<string, string?> EnvironmentFor(string? source, UpgradeInfo? upgrade) => new()
+    {
+        ["CLIENT_PUBLISH_SOURCE_DIRECTORY"] = source,
+        ["CLIENT_PUBLISH_UPGRADE_TYPE"] = upgrade?.Type switch { Mandatory => "mandatory", Optional => "optional", _ => null },
+        ["CLIENT_PUBLISH_UPGRADE_DESCRIPTION"] = upgrade?.Description
+    };
+}
+
+public sealed record DesktopPackagingOptions(string Architecture, bool PublishAot, string SigningIdentity, string NotaryKeychainProfile, bool UseProductionArtifacts = false, bool Beta = false, UpgradeInfo? Upgrade = null);
+public sealed record PluginRequest(string Task, string ScriptsRoot, string RuntimeIdentifier, string CurrentVersion, string NextVersion, string OssHost, string SourceDirectory = "", string PackageType = "upgrade-installer", bool PublishAot = true, string? SigningIdentity = null, string? NotaryKeychainProfile = null, bool? RefreshOpenClaw = null, bool? RefreshNodeModules = null, bool UseProductionArtifacts = false, bool Beta = false, UpgradeInfo? Upgrade = null);
 public sealed record PluginCommand(string Executable, IReadOnlyList<string> Arguments, string Directory, string OutputRoot,
-    string? ScriptPath = null, string? SourceDirectory = null, bool UseProductionArtifacts = false, bool Beta = false);
+    string? ScriptPath = null, string? SourceDirectory = null, bool UseProductionArtifacts = false, bool Beta = false, UpgradeInfo? Upgrade = null);
 public interface ITaskPlugin
 {
     string Id { get; }
@@ -116,6 +148,8 @@ public static class TaskCatalog
 
     public static void ValidateRequest(PluginRequest request)
     {
+        if (request.Task != "marketserver" && request.PackageType?.Trim() != "installer")
+            UpgradeInfo.Require(request.Upgrade);
         if (request.Task == "macos-package") ValidateMacSigning(request.SigningIdentity, request.NotaryKeychainProfile);
         if (!Path.IsPathFullyQualified(request.ScriptsRoot)) throw new ArgumentException("Plugin root must be absolute.");
         static Version Parse(string value)
@@ -180,7 +214,8 @@ public static class TaskCatalog
             var root = GetDesktopOutputRoot(id, request.ScriptsRoot, request.RuntimeIdentifier, request.Beta);
             args.AddRange(["-RootDirectory", root]);
             if (request.Beta) args.Add("-Beta");
-            return new PluginCommand(shell, args, directory, root, path, sourceDirectory, request.UseProductionArtifacts, request.Beta);
+            return new PluginCommand(shell, args, directory, root, path, sourceDirectory, request.UseProductionArtifacts, request.Beta,
+                packageType == "installer" ? null : UpgradeInfo.Require(request.Upgrade));
         }
     }
     private sealed class MarketServerPlugin : ITaskPlugin

@@ -92,17 +92,27 @@ public partial class MainViewModel : ViewModelBase
         if (e.PropertyName != nameof(ManualPackageTarget.Selected)) return;
         OnPropertyChanged(nameof(SelectedArchitecture));
         OnPropertyChanged(nameof(HasSelection));
+        OnPropertyChanged(nameof(CanStartPackaging));
         OnPropertyChanged(nameof(IsBatch));
         OnPropertyChanged(nameof(UploadHint));
         OnPropertyChanged(nameof(RunLabel));
     }
 
-    private string _selectedReleaseType = "升级+安装包";
-    public string SelectedReleaseType
-    {
-        get => _selectedReleaseType;
-        set => SetProperty(ref _selectedReleaseType, value);
-    }
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(RequiresUpgradeInfo), nameof(CanStartPackaging), nameof(UpgradeValidationMessage))]
+    public partial string SelectedReleaseType { get; set; } = "升级+安装包";
+    public string[] UpgradeTypes { get; } = [UpgradeInfo.Mandatory, UpgradeInfo.Optional];
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanStartPackaging), nameof(UpgradeValidationMessage))]
+    public partial string? SelectedUpgradeType { get; set; }
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanStartPackaging), nameof(UpgradeValidationMessage))]
+    public partial string UpgradeDescription { get; set; } = "";
+    public bool RequiresUpgradeInfo => SelectedReleaseType is "升级包" or "升级+安装包";
+    public string? UpgradeValidationMessage => RequiresUpgradeInfo
+        ? UpgradeInfo.ValidationError(SelectedUpgradeType, UpgradeDescription) : null;
+    public bool CanStartPackaging => HasSelection && (SelectedReleaseType == "安装包" ||
+        (RequiresUpgradeInfo && UpgradeValidationMessage is null));
+    public UpgradeInfo? Upgrade => RequiresUpgradeInfo && SelectedUpgradeType is { } type
+        ? new(type, UpgradeDescription?.Trim() ?? "") : null;
+
     [ObservableProperty, NotifyPropertyChangedFor(nameof(UploadHint))]
     public partial bool IsBeta { get; set; }
     partial void OnIsBetaChanged(bool value)
@@ -118,7 +128,7 @@ public partial class MainViewModel : ViewModelBase
     }
     public string UpdateRepository(ManualPackageTarget? target = null) =>
         TaskCatalog.UpgradeUploadPath(IsBeta, target is null && IsBatch ? "<系统架构>" : GetPluginSelection(target ?? Primary).Runtime);
-    public string UploadHint => $"{UpdateRepository()} · 使用 ARTIFACTORY_API_TOKEN。首次建立基线和仅生成安装包时跳过。";
+    public string UploadHint => $"{UpdateRepository()} · 使用 ARTIFACTORY_API_TOKEN。新目录升版时生成完整包，同版本建基线和仅生成安装包时跳过。";
     public string CurrentVersion => Primary.CurrentVersion;
     public string NextVersion => Primary.NextVersion;
     [ObservableProperty] public partial string SigningIdentity { get; set; } = Environment.GetEnvironmentVariable("APPLE_SIGNING_IDENTITY") ?? "";
@@ -134,7 +144,7 @@ public partial class MainViewModel : ViewModelBase
     public string MarketServerScriptsDirectory => Path.Combine(AppContext.BaseDirectory, "Scripts", "MarketServer");
     public string SourceDirectory => PackagingPathProvider.SourceDirectory;
     public bool IsMacOSSelected => SelectedSystem == "macOS";
-    public DesktopPackagingOptions GetDesktopPackagingOptions() => new(SelectedArchitecture, PublishAot, SigningIdentity.Trim(), NotaryKeychainProfile.Trim(), UseProductionArtifacts, IsBeta);
+    public DesktopPackagingOptions GetDesktopPackagingOptions() => new(SelectedArchitecture, PublishAot, SigningIdentity.Trim(), NotaryKeychainProfile.Trim(), UseProductionArtifacts, IsBeta, Upgrade);
     public MainViewModel() : this(new MacSigningSettingsStore()) { }
 
     public MainViewModel(MacSigningSettingsStore signingSettings)
@@ -247,7 +257,7 @@ public partial class MainViewModel : ViewModelBase
         var command = TaskCatalog.Get(plugin).Prepare(new PluginRequest(plugin, DesktopScriptsDirectory, runtime,
             current.ToString(), next.ToString(), "", source, type, PublishAot, SigningIdentity.Trim(), NotaryKeychainProfile.Trim(),
             RefreshOpenClaw: IsBatch ? null : RefreshOpenClaw,
-            RefreshNodeModules: IsBatch ? null : RefreshNodeModules, UseProductionArtifacts: UseProductionArtifacts, Beta: IsBeta));
+            RefreshNodeModules: IsBatch ? null : RefreshNodeModules, UseProductionArtifacts: UseProductionArtifacts, Beta: IsBeta, Upgrade: Upgrade));
         if (_resume && !IsBatch && TaskCatalog.Host is NativeHost.Windows or NativeHost.MacOS)
             command = command with { Arguments = [.. command.Arguments, "-ResumeFailed"] };
         target.OutputPath = command.OutputRoot;
@@ -386,6 +396,7 @@ public partial class MainViewModel : ViewModelBase
     {
         if (IsRunning) return;
         if (!IsConfirmed || (_uploadTarget is null && !HasSelection)) { Status = "请选择架构并确认发布目录及备份。"; return; }
+        if (_uploadTarget is null && UpgradeValidationMessage is { } error) { Status = error; return; }
         var targets = _uploadTarget is { } single ? new[] { single } : new[] { X64, Arm64 }.Where(t => t.Selected).ToArray();
         IsRunning = true;
         CanRetry = false;
@@ -448,11 +459,15 @@ public partial class MainViewModel : ViewModelBase
                 var command = plan.Command;
                 Status = $"正在打包 {SelectedArchitecture}";
                 var code = await _runner.RunProcessAsync(command.Executable, ["-NonInteractive", .. command.Arguments],
-                    command.Directory, _runLog, token, environment: new Dictionary<string, string?>
-                    {
-                        ["CLIENT_PUBLISH_SOURCE_DIRECTORY"] = source
-                    }, logPrefix: SelectedArchitecture);
+                    command.Directory, _runLog, token, environment: UpgradeInfo.EnvironmentFor(source, command.Upgrade),
+                    logPrefix: SelectedArchitecture);
                 Finish(targets[0], plan, code);
+            }
+            // 成功后目标版本已递增，避免下一版误用本次升级信息。失败重试时保留输入。
+            if (RequiresUpgradeInfo && targets.All(t => !t.Failed))
+            {
+                SelectedUpgradeType = null;
+                UpgradeDescription = "";
             }
             Status = targets.All(t => t.Failed) ? "打包失败，请查看错误日志。" :
                 targets.Any(t => t.Failed) ? "部分任务失败，可单独重试。" : "已完成 · " + string.Join("  ", targets.Select(t => $"{t.Architecture} {t.Stage}"));
