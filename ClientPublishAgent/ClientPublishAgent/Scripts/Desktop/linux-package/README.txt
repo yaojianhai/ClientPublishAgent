@@ -19,7 +19,7 @@ Linux 发布脚本按宿主系统执行
 - 手工打包界面的 Native AOT 选项默认开启；关闭后发布脚本传递 PublishAot=false，并同时关闭 Linux trimming。脚本参数可用 -PublishAot true/false 显式设置。
 - Linux 需安装 Git、PowerShell 7、.NET SDK、Clang/LLVM、objcopy、tar；制 deb 还需 dpkg-deb、readelf、find、chmod、ln。Git 需配置仓库信任及远端认证。
 - 源码目录、根目录及输出目录使用 Linux 路径。
-- 打包目录配置中的升级基础地址保存在 win-package/publish-config.json 的 OssHost（正式版）和 TestOssHost（Beta 版）。依赖环境只决定 OpenClaw 和 node_modules 的来源与缓存。Windows、Linux、macOS 升级脚本自动追加目标运行时，例如 linux-arm64。旧配置未设置时默认使用 https://cloud.gildata.com/gil/upgrade/WarrenQ/WarrenqF1，Linux/macOS 原先的内网默认地址不再使用；如需内网地址请在页面设置。脚本显式传入 -OssHost 时使用完整地址，不追加运行时。
+- 打包目录配置中的升级基础地址保存在 win-package/publish-config.json 的 OssHost（正式版）和 TestOssHost（Beta 版）。依赖环境只决定 OpenClaw 和 node_modules 的来源与缓存。Windows、Linux、macOS 升级脚本自动追加目标运行时，例如 linux-arm64。旧配置未设置时默认使用 https://ufe.gildata.com/warrenqf1-updates，Linux/macOS 原先的内网默认地址不再使用；如需内网地址请在页面设置。脚本显式传入 -OssHost 时使用完整地址，不追加运行时。
 
 本次打包规则
 ------------

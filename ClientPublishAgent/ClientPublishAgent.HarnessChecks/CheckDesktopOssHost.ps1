@@ -40,7 +40,7 @@ Add-Content (Join-Path $RootDirectory 'uploads') "$RuntimeIdentifier-$NextVersio
 	}
 	$config = Join-Path $configDirectory "publish-config.json"
 	'{"RootDirectory":"D:\\Publish\\win-x64"}' | Set-Content -LiteralPath $config -Encoding utf8
-	if ((Resolve-DesktopOssHost -RuntimeIdentifier win-x64) -cne "https://cloud.gildata.com/gil/upgrade/WarrenQ/WarrenqF1/win-x64") { throw "旧配置默认地址错误。" }
+	if ((Resolve-DesktopOssHost -RuntimeIdentifier win-x64) -cne "https://ufe.gildata.com/warrenqf1-updates/win-x64") { throw "旧配置默认地址错误。" }
 	'{"OssHost":"https://updates.example.test/custom/","TestOssHost":"https://test.example.test/feed/"}' | Set-Content -LiteralPath $config -Encoding utf8
 	foreach ($runtime in @("win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64")) {
 		if ((Resolve-DesktopOssHost -RuntimeIdentifier $runtime) -cne "https://updates.example.test/custom/$runtime") { throw "运行时地址错误：$runtime" }

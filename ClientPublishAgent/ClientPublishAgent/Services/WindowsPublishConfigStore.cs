@@ -9,7 +9,7 @@ namespace ClientPublishAgent.Services;
 public sealed class WindowsPublishConfigStore
 {
 	public const string DefaultTestOssHost = "http://10.106.24.49/warrenqf1-updates";
-	public const string DefaultOssHost = "https://cloud.gildata.com/gil/upgrade/WarrenQ/WarrenqF1";
+	public const string DefaultOssHost = "https://ufe.gildata.com/warrenqf1-updates";
 	private readonly string _configPath;
 	private static readonly JsonSerializerOptions SerializerOptions = new() { WriteIndented = true, PropertyNamingPolicy = null };
 

@@ -173,7 +173,7 @@ function Resolve-DesktopOssHost {
 	$config = if (Test-Path -LiteralPath $configPath -PathType Leaf) { Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json -ErrorAction Stop } else { $null }
 	$baseAddress = if ($Beta) {
 		if ([string]::IsNullOrWhiteSpace([string]$config.TestOssHost)) { "http://10.106.24.49/warrenqf1-updates" } else { ([string]$config.TestOssHost).Trim() }
-	} elseif ($null -eq $config -or [string]::IsNullOrWhiteSpace([string]$config.OssHost)) { "https://cloud.gildata.com/gil/upgrade/WarrenQ/WarrenqF1" } else { ([string]$config.OssHost).Trim() }
+	} elseif ($null -eq $config -or [string]::IsNullOrWhiteSpace([string]$config.OssHost)) { "https://ufe.gildata.com/warrenqf1-updates" } else { ([string]$config.OssHost).Trim() }
 	$uri = $null
 	if ($baseAddress.Length -gt 2048 -or $baseAddress -match '[\x00-\x1f\x7f]' -or
 		-not [Uri]::TryCreate($baseAddress, [UriKind]::Absolute, [ref]$uri) -or
