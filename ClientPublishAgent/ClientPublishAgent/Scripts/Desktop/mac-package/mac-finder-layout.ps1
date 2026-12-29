@@ -108,6 +108,24 @@ function Initialize-MacFinderBackground {
 		'-framework', 'CoreServices', '-framework', 'CoreFoundation', '-o', $LayoutTool)
 }
 
+function Mount-MacFinderDmg {
+	param(
+		[Parameter(Mandatory)][string]$Image,
+		[Parameter(Mandatory)][ValidateSet('-readwrite','-readonly')][string]$Mode
+	)
+	# 两次都使用系统选择的卷挂载点。并行打包同名卷时，必须分别读取本次 attach 的结果。
+	$attached = Invoke-NativeCommand 'hdiutil' @('attach', '-plist', '-nobrowse', '-noverify', '-noautoopen', $Mode, $Image)
+	$info = [xml]($attached -join "`n")
+	$entities = '/plist/dict/key[.="system-entities"]/following-sibling::array[1]/dict'
+	$mounts = $info.SelectNodes("$entities/key[.='mount-point']/following-sibling::string[1]")
+	if ($mounts.Count -ne 1 -or [string]::IsNullOrWhiteSpace($mounts[0].InnerText)) {
+		$device = $info.SelectSingleNode("$entities/key[.='dev-entry']/following-sibling::string[1]")
+		if ($device) { Invoke-NativeCommand 'hdiutil' @('detach', $device.InnerText) | Out-Host }
+		throw "无法确定安装镜像的唯一挂载目录：$Image"
+	}
+	return $mounts[0].InnerText
+}
+
 function New-MacFinderDmg {
 	param(
 		[Parameter(Mandatory)][string]$Contents,
@@ -121,19 +139,12 @@ function New-MacFinderDmg {
 	$writable = Join-Path $work 'WarrenqF1.rw.dmg'
 	Invoke-NativeCommand 'hdiutil' @('create', '-volname', $VolumeName, '-srcfolder', $Contents, '-ov', '-format', 'UDRW', $writable)
 
-	# 让系统按卷名挂载，避免把打包机的随机暂存路径写进背景别名。同名卷可能带数字后缀。
-	$attached = Invoke-NativeCommand 'hdiutil' @('attach', '-plist', '-nobrowse', '-noverify', '-noautoopen', '-readwrite', $writable)
-	$info = [xml]($attached -join "`n")
-	$entities = '/plist/dict/key[.="system-entities"]/following-sibling::array[1]/dict'
-	$mounts = $info.SelectNodes("$entities/key[.='mount-point']/following-sibling::string[1]")
-	if ($mounts.Count -ne 1 -or [string]::IsNullOrWhiteSpace($mounts[0].InnerText)) {
-		$device = $info.SelectSingleNode("$entities/key[.='dev-entry']/following-sibling::string[1]")
-		if ($device) { Invoke-NativeCommand 'hdiutil' @('detach', $device.InnerText) }
-		throw '无法确定安装镜像的唯一挂载目录。'
-	}
-	$mount = $mounts[0].InnerText
+	$mount = Mount-MacFinderDmg -Image $writable -Mode '-readwrite'
 	try {
-		Invoke-NativeCommand $LayoutTool @($Layout, $mount, (Join-Path $mount $BackgroundName))
+		# 别名保存在卷内的 .DS_Store，生成前先创建该文件作为相对定位的起点。
+		$store = Join-Path $mount '.DS_Store'
+		Copy-Item -LiteralPath $Layout -Destination $store -Force
+		Invoke-NativeCommand $LayoutTool @('--write', $mount, (Join-Path $mount $BackgroundName))
 		Invoke-NativeCommand 'SetFile' @('-a', 'C', $mount)
 		Invoke-NativeCommand 'SetFile' @('-a', 'V', (Join-Path $mount '.VolumeIcon.icns'))
 	}
@@ -142,11 +153,10 @@ function New-MacFinderDmg {
 	}
 
 	Invoke-NativeCommand 'hdiutil' @('convert', $writable, '-format', 'UDZO', '-o', $Destination)
-	# 改用不同的挂载点，从压缩后的 .DS_Store 回读并验证背景，失败时禁止进入签名和公证。
-	$checkMount = Join-Path $work 'verify-mount'
-	New-Item -ItemType Directory -Path $checkMount -Force | Out-Null
-	Invoke-NativeCommand 'hdiutil' @('attach', '-readonly', '-nobrowse', '-noverify', '-noautoopen', '-mountpoint', $checkMount, $Destination)
+	# 按用户打开成品时的方式挂载，仍从只读成品回读并校验，失败时禁止签名和公证。
+	$checkMount = Mount-MacFinderDmg -Image $Destination -Mode '-readonly'
 	try {
+		Write-Host "校验 DMG 安装背景（写入卷：$mount，成品卷：$checkMount）"
 		Invoke-NativeCommand $LayoutTool @('--verify', $checkMount, (Join-Path $checkMount $BackgroundName))
 	}
 	finally {

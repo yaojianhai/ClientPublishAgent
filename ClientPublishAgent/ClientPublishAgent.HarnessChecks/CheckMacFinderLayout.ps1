@@ -29,17 +29,24 @@ function Read-IconPositions($path) {
 	} finally { $reader.Dispose() }
 }
 
-# 模拟同名卷已挂载和成品背景失效，验证流程必须中断并卸载两个镜像。
-function Test-FinderDmgFailure($options) {
-	$writableMount = Join-Path $root '安装 Warrenq F1 beta 1'
-	$readonlyMount = Join-Path $root 'verify-mount'
+# 先模拟同名卷的后缀变化，再模拟校验失败。两次挂载均须使用本次 plist 中的真实路径。
+function Test-FinderDmgMounts($options, [switch]$FailVerification) {
+	$writableMount = Join-Path $root '安装 Warrenq F1 beta & QA 1'
+	$readonlyMount = Join-Path $root '安装 Warrenq F1 beta & QA 2'
+	New-Item -ItemType Directory -Path $writableMount, $readonlyMount -Force | Out-Null
 	$events = [Collections.Generic.List[string]]::new()
 	function Invoke-NativeCommand([string]$Name, [string[]]$Arguments) {
 		if ($Name -eq 'hdiutil') {
 			$events.Add($Arguments[0])
-			if ($Arguments -contains '-readwrite') {
-				if ($Arguments -contains '-mountpoint' -or $Arguments -notcontains '-plist') { throw '写入时应使用系统卷挂载路径' }
-				$escaped = [Security.SecurityElement]::Escape($writableMount)
+			if ($Arguments[0] -eq 'attach') {
+				if ($Arguments -contains '-mountpoint' -or $Arguments -notcontains '-plist') { throw '读写均应使用系统卷挂载路径' }
+				if ($Arguments[-1] -ceq $options.Destination) {
+					if ($Arguments -notcontains '-readonly') { throw '成品必须只读挂载' }
+					$escaped = [Security.SecurityElement]::Escape($readonlyMount)
+				} else {
+					if ($Arguments -notcontains '-readwrite' -or $Arguments[-1] -notlike '*.rw.dmg') { throw '写入镜像错误' }
+					$escaped = [Security.SecurityElement]::Escape($writableMount)
+				}
 				return @"
 <plist><dict><key>system-entities</key><array>
 <dict><key>dev-entry</key><string>/dev/disk7</string></dict>
@@ -47,8 +54,6 @@ function Test-FinderDmgFailure($options) {
 </array></dict></plist>
 "@
 			}
-			if ($Arguments -contains '-readonly' -and ($Arguments[-1] -cne $options.Destination -or
-				$Arguments -notcontains $readonlyMount)) { throw '未重新挂载压缩后的 DMG' }
 			if ($Arguments[0] -eq 'detach') { $events.Add($Arguments[1]) }
 		} elseif ($Name -eq $options.LayoutTool) {
 			$verify = $Arguments[0] -ceq '--verify'
@@ -56,12 +61,23 @@ function Test-FinderDmgFailure($options) {
 			if ($Arguments[1] -cne $expected -or $Arguments[2] -cne (Join-Path $expected $options.BackgroundName)) {
 				throw '未使用当前卷内的背景图'
 			}
-			if ($verify) { $events.Add('verify'); throw '模拟背景别名失效' }
+			if ($verify) {
+				$events.Add('verify')
+				if ($FailVerification) { throw '模拟背景别名失效' }
+				return
+			}
+			$store = Join-Path $writableMount '.DS_Store'
+			if ($Arguments[0] -cne '--write' -or (Get-FileHash -LiteralPath $store).Hash -ne (Get-FileHash -LiteralPath $options.Layout).Hash) {
+				throw '写入背景前应在目标卷上准备好 .DS_Store'
+			}
 			$events.Add('write')
 		}
 	}
-	try { New-MacFinderDmg @options; throw '背景验证失败后仍然继续打包' }
-	catch { if ($_.Exception.Message -cne '模拟背景别名失效') { throw } }
+	try {
+		New-MacFinderDmg @options
+		if ($FailVerification) { throw '背景验证失败后仍然继续打包' }
+	}
+	catch { if (!$FailVerification -or $_.Exception.Message -cne '模拟背景别名失效') { throw } }
 	if (($events -join '|') -cne "create|attach|write|detach|$writableMount|convert|attach|verify|detach|$readonlyMount") {
 		throw "镜像挂载或验证顺序错误：$events"
 	}
@@ -90,7 +106,8 @@ try {
 		BackgroundName = '.background/install.tiff'
 		Destination = Join-Path $root 'beta.dmg'
 	}
-	Test-FinderDmgFailure $options
+	Test-FinderDmgMounts $options
+	Test-FinderDmgMounts $options -FailVerification
 	Write-Host '背景引用失效时已停止打包并卸载镜像（模拟）。'
 
 	if ($IsMacOS) {
@@ -105,6 +122,17 @@ try {
 		Invoke-NativeCommand 'ln' @('-s', '/Applications', (Join-Path $options.Contents 'Applications'))
 		New-MacFinderDmg @options
 		Write-Host '测试版 DMG 重新挂载后背景引用验证通过。'
+		# 同一卷里存在其他文件时，解析器不能仅凭文件存在就判为正确。
+		$mount = Mount-MacFinderDmg -Image $options.Destination -Mode '-readonly'
+		try {
+			$tool = $options.LayoutTool
+			$diagnostic = & $tool '--verify' $mount (Join-Path $mount '.VolumeIcon.icns') 2>&1
+			if ($LASTEXITCODE -eq 0 -or ($diagnostic -join ' ') -notmatch 'FSCompareFSRefs=') {
+				throw "预期拒绝错误的背景目标，实际输出：$diagnostic"
+			}
+			Write-Host '已确认可识别背景别名指向错误文件。'
+		}
+		finally { Invoke-NativeCommand 'hdiutil' @('detach', $mount) }
 	}
 } finally {
 	Remove-Item -LiteralPath $root -Recurse -Force

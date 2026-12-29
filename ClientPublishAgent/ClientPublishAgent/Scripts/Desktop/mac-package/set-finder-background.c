@@ -15,7 +15,8 @@ static int fail(const char *message)
 }
 
 // 从只读成品重新解析别名。即使有同名卷，也必须命中当前镜像内的文件。
-static int verifyBackground(CFDictionaryRef settings, const char *root, const char *background)
+static int verifyBackground(CFDictionaryRef settings, const FSRef *store, const FSRef *expected,
+                            const char *background)
 {
     CFNumberRef type = CFDictionaryGetValue(settings, CFSTR("backgroundType"));
     CFDataRef data = CFDictionaryGetValue(settings, CFSTR("backgroundImageAlias"));
@@ -25,27 +26,34 @@ static int verifyBackground(CFDictionaryRef settings, const char *root, const ch
         !data || CFGetTypeID(data) != CFDataGetTypeID() || CFDataGetLength(data) < 8)
         return fail("DMG 的 Finder 布局没有设置图片背景。");
 
-    FSRef base, expected, resolved;
-    Boolean directory = 0, changed = 0;
-    if (FSPathMakeRef((const UInt8 *)root, &base, NULL) != noErr ||
-        FSPathMakeRef((const UInt8 *)background, &expected, &directory) != noErr || directory)
-        return fail("找不到成品 DMG 内的安装背景图。");
-
+    FSRef resolved;
+    Boolean changed = 0;
     Handle copy = NULL;
     if (PtrToHand(CFDataGetBytePtr(data), &copy, CFDataGetLength(data)) != noErr)
         return fail("无法读取 DMG 背景文件别名。");
-    OSErr status = FSResolveAliasWithMountFlags(&base, (AliasHandle)copy, &resolved,
+    OSErr status = FSResolveAliasWithMountFlags(store, (AliasHandle)copy, &resolved,
         &changed, kResolveAliasFileNoUI);
     DisposeHandle(copy);
-    if (status != noErr || FSCompareFSRefs(&resolved, &expected) != noErr)
-        return fail("重新挂载后无法通过 Finder 别名定位当前 DMG 的安装背景图。");
+    if (status != noErr) {
+        fprintf(stderr, "Finder 背景别名解析失败 (FSResolveAliasWithMountFlags=%d)，预期：%s\n",
+                (int)status, background);
+        return EXIT_FAILURE;
+    }
+    status = FSCompareFSRefs(&resolved, expected);
+    if (status != noErr) {
+        UInt8 path[PATH_MAX];
+        OSStatus pathStatus = FSRefMakePath(&resolved, path, sizeof path);
+        fprintf(stderr, "Finder 背景别名目标不符 (FSCompareFSRefs=%d)，预期：%s，实际：%s\n",
+                (int)status, background, pathStatus == noErr ? (const char *)path : "路径不可用");
+        return EXIT_FAILURE;
+    }
     return EXIT_SUCCESS;
 }
 
 int main(int argc, char **argv)
 {
-    if (argc != 4)
-        return fail("用法：set-finder-background <布局模板或 --verify> <挂载目录> <镜像内背景图>");
+    if (argc != 4 || (strcmp(argv[1], "--write") && strcmp(argv[1], "--verify")))
+        return fail("用法：set-finder-background <--write 或 --verify> <挂载目录> <镜像内背景图>");
 
     const int verify = strcmp(argv[1], "--verify") == 0;
     const char *root = argv[2], *background = argv[3];
@@ -55,7 +63,7 @@ int main(int argc, char **argv)
         return fail("DMG 挂载目录过长。");
 
     uint8_t layout[layoutSize];
-    FILE *input = fopen(verify ? store : argv[1], "rb");
+    FILE *input = fopen(store, "rb");
     if (!input)
         return fail("无法打开 Finder 布局文件。");
     size_t count = fread(layout, 1, sizeof layout, input);
@@ -91,17 +99,27 @@ int main(int argc, char **argv)
     if (!settings || CFGetTypeID(settings) != CFDictionaryGetTypeID())
         return fail("无法读取 Finder 布局背景设置。");
 
+    // 创建和解析都以实际存放别名的文件为起点，不用卷根目录代替该文件。
+    FSRef storeRef, targetRef;
+    Boolean isDirectory = 0;
+    if (FSPathMakeRef((const UInt8 *)store, &storeRef, NULL) != noErr ||
+        FSPathMakeRef((const UInt8 *)background, &targetRef, &isDirectory) != noErr || isDirectory) {
+        CFRelease(settings);
+        return fail("找不到当前 DMG 内的 .DS_Store 或安装背景图。");
+    }
     if (verify) {
-        int result = verifyBackground((CFDictionaryRef)settings, root, background);
+        int result = verifyBackground((CFDictionaryRef)settings, &storeRef, &targetRef, background);
         CFRelease(settings);
         return result;
     }
 
-    // 以 .DS_Store 所在目录为起点，保留相对查找信息，挂载路径改变后仍能定位。
     AliasHandle alias = NULL;
-    Boolean isDirectory = 0;
-    if (FSNewAliasFromPath(root, background, 0, &alias, &isDirectory) != noErr || !alias || isDirectory)
-        return fail("无法生成 DMG 背景文件别名。");
+    OSErr status = FSNewAlias(&storeRef, &targetRef, &alias);
+    if (status != noErr || !alias) {
+        CFRelease(settings);
+        fprintf(stderr, "无法生成 DMG 背景文件别名 (FSNewAlias=%d)：%s\n", (int)status, background);
+        return EXIT_FAILURE;
+    }
     CFDataRef aliasData = CFDataCreate(kCFAllocatorDefault, (const UInt8 *)*alias, GetAliasSize(alias));
     DisposeHandle((Handle)alias);
     int pictureBackground = 2;
