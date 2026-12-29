@@ -28,7 +28,10 @@ namespace ClientPublishAgent.Services.Harness;
 
 public sealed record HarnessSettings(string Endpoint, string Model, string ApiKeyEnvironmentVariable, string ScriptsDirectory, AgentProfile? Profile = null);
 public enum HarnessState { Uninitialized, Ready, Running, AwaitingApproval, Cancelled, Failed, Disposed }
-public sealed record HarnessApproval(Guid Id, string Task, string CurrentVersion, string NextVersion, string? OssHost, string PublishRootDirectory, string Details = "");
+public sealed record HarnessApproval(Guid Id, string Task, string CurrentVersion, string NextVersion, string? OssHost, string PublishRootDirectory, string Details = "")
+{
+    public string Preview { get; init; } = "";
+}
 public sealed record HarnessResult(string Text, IReadOnlyList<HarnessApproval> Approvals, string? Notice = null);
 
 [JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata)]
@@ -279,8 +282,9 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
         var instructions = profile?.Instructions ?? "You are a general personal assistant. Reply in the user's language. Never claim a task succeeded unless its tool reports success.";
         instructions += """
 
-            用用户的语言简短回复。执行模式下，用户明确要求操作时，在同一轮直接调用最合适的已启用工具。常规调用无需开场白，工具审批卡负责展示操作和请求授权。优先使用专用工具。完成后只报告结果、验证和仍存在的阻塞，不复述请求、计划、审批内容或整段日志。
-            仅在必要参数缺失时问一个具体问题。工具未启用、模式限制或调用失败时说明实际阻塞，不声称已执行。用户只问解释或方案时，直接回答。
+            用用户的语言回答，结论在前。简单问题默认一两句，复杂任务只列关键结果、验证和未解决的问题。用户要求详细说明、代码或完整内容时按要求提供。省略寒暄、复述、固定小标题和结尾邀约。
+            用户只问解释或方案时直接回答。执行模式下，用户明确要求操作且条件齐备时，在同一轮直接使用最合适的已启用工具，优先使用专用工具。常规步骤不预告，不逐项播报。授权由工具审批卡负责，不在聊天里重复索要确认。被拒绝后不要换工具绕过或重复申请。
+            先利用上下文和已有结果。确实缺少关键信息时一次问清。工具未启用、模式受限或执行失败时简短说明具体阻塞和可行的下一步。以工具返回为准，区分已批准和已完成，不粘贴整段日志。
             排查时区分已确认事实与猜测，依据已有证据做最小的只读检查，不重复询问已有信息或重新执行无新证据的操作。不要请求或泄露凭据、私人日志、源码等敏感信息。
             """;
         if (profile?.Terminal == true)
@@ -513,7 +517,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
             {
                 var updates = new List<AgentResponseUpdate>();
                 var preview = new StringBuilder();
-                var lastPreview = Stopwatch.GetTimestamp() - Stopwatch.Frequency;
+                long lastPreview = 0;
                 var previewVisible = false;
                 var toolActivity = false;
                 await foreach (var update in _agent.RunStreamingAsync(messages, _session, runOptions, cts.Token).ConfigureAwait(false))
@@ -525,12 +529,15 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
                         preview.Clear();
                         if (previewVisible) discardPreview?.Invoke();
                         previewVisible = false;
-                        lastPreview = Stopwatch.GetTimestamp() - Stopwatch.Frequency;
                     }
                     else if (discardPreview is not null && (update.Role is null || update.Role == ChatRole.Assistant))
                     {
                         if (string.IsNullOrEmpty(update.Text)) continue;
+                        if (!previewVisible && preview.Length == 0) lastPreview = Stopwatch.GetTimestamp();
                         preview.Append(update.Text);
+                        // Buffer short lead-ins until we know if a tool card will replace them.
+                        if (!previewVisible && preview.Length < 64 && HasExecutionTools &&
+                            Stopwatch.GetElapsedTime(lastPreview) < TimeSpan.FromMilliseconds(180)) continue;
                         if (Stopwatch.GetElapsedTime(lastPreview) >= PreviewInterval)
                         {
                             onText?.Invoke(preview.ToString());
@@ -599,12 +606,14 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
                                 genericPending.Add(new GenericPending(request, call.Name, arguments, genericSnapshot,
                                     new HarnessApproval(Guid.NewGuid(), call.Name, "", "", "", _settings.Profile!.WorkspaceRoot,
                                         RedactLocal(readable) + "\n\n" + part.Snapshot.Details +
-                                        "\n\n所有架构均批准后按所列顺序依次执行；任一架构拒绝时整个批次不执行，失败时停止后续架构。" + sessionDisclosure)));
+                                        "\n\n所有架构均批准后按所列顺序依次执行；任一架构拒绝时整个批次不执行，失败时停止后续架构。" + sessionDisclosure)
+                                    { Preview = RedactLocal(part.Snapshot.PackageSummary + " · 全部架构批准后依次执行") }));
                             continue;
                         }
                         genericPending.Add(new GenericPending(request, call.Name, arguments, genericSnapshot,
                             new HarnessApproval(Guid.NewGuid(), call.Name, "", "", "", _settings.Profile!.WorkspaceRoot,
-                                RedactLocal(readable) + "\n\n" + genericSnapshot.Details + sessionDisclosure)));
+                                RedactLocal(readable) + "\n\n" + genericSnapshot.Details + sessionDisclosure)
+                            { Preview = RedactLocal(ApprovalPreview(call.Name, displayArguments.RootElement, genericSnapshot)) }));
                         continue;
                     }
                     if (_settings.Profile is not null) throw new InvalidOperationException("Legacy Windows tool is unavailable in platform profiles; use run_task_plugin.");
@@ -678,6 +687,20 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
         finally { lock (_sync) _active = null; }
     }
 
+    private static string ApprovalPreview(string tool, JsonElement arguments, GenericSnapshot snapshot)
+    {
+        if (snapshot.PackageSummary is not null) return snapshot.PackageSummary;
+        if (tool == "run_terminal") return arguments.GetProperty("command").GetString()!;
+        if (tool == "search_web") return arguments.GetProperty("query").GetString() + "\n→ " + snapshot.Path;
+        if (tool is "read_workspace_file" or "write_workspace_file")
+            return arguments.GetProperty("path").GetString()!;
+        if (tool is "read_memory_file" or "write_memory_file" or "read_skill_file")
+            return snapshot.Path;
+        return string.Join(" · ", arguments.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.String &&
+            (p.Name.Contains("path", StringComparison.OrdinalIgnoreCase) || p.Name is "name" or "skillName"))
+            .Select(p => p.Value.GetString()));
+    }
+
     private static bool IsToolContent(AIContent content) =>
         content is FunctionCallContent or FunctionResultContent or ToolApprovalRequestContent or ToolApprovalResponseContent;
 
@@ -695,9 +718,10 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
         @"^(?:(?:请|麻烦|帮我|给我|直接|现在|继续)\s*)*(?:执行|运行|修复|修改|优化|更新|打包|发布|创建|删除|重试|检查)|^(?:(?:please|can you|could you)\s+)?(?:run|execute|fix|update|build|publish|create|delete|retry)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    private static bool IsDeferredReply(string text) => string.IsNullOrWhiteSpace(text) || Regex.IsMatch(text.TrimStart(),
+    private static bool IsDeferredReply(string text) => string.IsNullOrWhiteSpace(text) ||
+        (!text.Contains('？') && !text.Contains('?') && Regex.IsMatch(text.TrimStart(),
         @"^(?:好的[，。！,！\s]*)?(?:我(?:会|将|先|可以|准备|打算)|接下来我|下一步我|如果.{0,24}我可以|I(?:['’]ll| will| can| plan to| am going to)\b)",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
 
     private bool HasExecutionTools =>
         _settings.Profile is not { Files: false, Terminal: false, Packaging: false, WebSearch: false, FileMemory: false };
@@ -1117,7 +1141,8 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
                 (request.Task == "marketserver" ? "" : "\n发布前会在源码仓库执行 git pull --ff-only，修改本地检出并访问远端；拉取失败会停止发布。") +
                 (request.Beta ? "\n测试版使用测试站点的升级地址。" : "") +
                 (request.Task != "marketserver" && request.PackageType != "installer" ? "\n" + DesktopUploadNotice(request.Beta, request.RuntimeIdentifier) : "") +
-                "\n执行可信脚本/构建依赖（非沙箱），可能删除发布目录、下载文件、访问网络。请备份；源代码/依赖变化无法全部锁定。");
+                "\n执行可信脚本/构建依赖（非沙箱），可能删除发布目录、下载文件、访问网络。请备份；源代码/依赖变化无法全部锁定。",
+                $"{request.Task} · {request.RuntimeIdentifier} · {request.CurrentVersion} → {request.NextVersion}" + (request.Beta ? " · 测试版" : ""));
         }
         throw new InvalidOperationException("Unsupported approval tool: " + name);
     }
@@ -1386,7 +1411,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
     private sealed record Arguments(string Task, string Current, string Next, string Host);
     private sealed record Snapshot(string Root, string ConfigHash, string ScriptHash);
     private sealed record Grant(Arguments Arguments, Snapshot Snapshot);
-    private sealed record GenericSnapshot(string Hash, string Path, string Details);
+    private sealed record GenericSnapshot(string Hash, string Path, string Details, string? PackageSummary = null);
     private sealed record GenericGrant(string Name, string Arguments, GenericSnapshot Snapshot);
     private sealed class GenericPending(ToolApprovalRequestContent request, string name, string arguments, GenericSnapshot snapshot, HarnessApproval display)
     {

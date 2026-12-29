@@ -2,9 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using ClientPublishAgent.Services.Harness;
@@ -19,6 +21,8 @@ public partial class AgentView : UserControl
 	private bool _attached;
 	private bool _followTail = true;
 	private bool _scrollQueued;
+	private GridLength _sidebarWidth = new(252);
+	private GridLength _detailsWidth = new(2, GridUnitType.Star);
 	private readonly DispatcherTimer _historyTimer = new() { Interval = TimeSpan.FromMinutes(1) };
 
 	public AgentView() : this(new AgentWorkspaceViewModel()) { }
@@ -30,6 +34,7 @@ public partial class AgentView : UserControl
 		InitializeComponent();
 		_historyTimer.Tick += (_, _) => UpdateHistoryClock();
 		ChatInput.AddHandler(InputElement.KeyDownEvent, ChatInputKeyDown, RoutingStrategies.Tunnel);
+		AddHandler(InputElement.KeyDownEvent, WorkspaceKeyDown, RoutingStrategies.Tunnel);
 		DataContextChanged += (_, _) => BindMessages();
 		DataContext = viewModel;
 	}
@@ -56,7 +61,7 @@ public partial class AgentView : UserControl
 		if (!_attached || DataContext is not AgentWorkspaceViewModel viewModel) return;
 		_messagesOwner = viewModel;
 		UpdateHistoryClock();
-		WorkspaceGrid.ColumnDefinitions[4].Width = viewModel.IsDetailsVisible ? new GridLength(2, GridUnitType.Star) : new GridLength(0);
+		UpdatePanels(viewModel);
 		viewModel.ChatItems.CollectionChanged += MessagesChanged;
 		viewModel.PropertyChanged += WorkspaceChanged;
 		foreach (var entry in viewModel.ChatItems) Observe(entry);
@@ -110,9 +115,92 @@ public partial class AgentView : UserControl
 	private void WorkspaceChanged(object? sender, PropertyChangedEventArgs e)
 	{
 		if (e.PropertyName == nameof(AgentWorkspaceViewModel.IsBusy)) QueueScroll();
-		if (e.PropertyName == nameof(AgentWorkspaceViewModel.IsDetailsVisible))
-			WorkspaceGrid.ColumnDefinitions[4].Width = _messagesOwner?.IsDetailsVisible == true ? new GridLength(2, GridUnitType.Star) : new GridLength(0);
-		if (e.PropertyName == nameof(AgentWorkspaceViewModel.IsConnected) && _messagesOwner?.IsConnected == true) ChatInput.Focus();
+		if (_messagesOwner is not { } vm) return;
+		if (e.PropertyName is nameof(vm.IsDetailsVisible) or nameof(vm.IsSidebarVisible)) UpdatePanels(vm);
+		if (e.PropertyName == nameof(vm.IsConnected) && vm.IsConnected)
+			Dispatcher.UIThread.Post(() => ChatInput.Focus(), DispatcherPriority.Loaded);
+	}
+
+	private void UpdatePanels(AgentWorkspaceViewModel vm)
+	{
+		var sidebar = WorkspaceGrid.ColumnDefinitions[0];
+		var details = WorkspaceGrid.ColumnDefinitions[4];
+		if (sidebar.Width.Value > 0) _sidebarWidth = sidebar.Width;
+		if (details.Width.Value > 0) _detailsWidth = details.Width;
+		sidebar.MinWidth = vm.IsSidebarVisible ? 210 : 0;
+		sidebar.MaxWidth = 390;
+		sidebar.Width = vm.IsSidebarVisible ? _sidebarWidth : new GridLength(0);
+		details.Width = vm.IsDetailsVisible ? _detailsWidth : new GridLength(0);
+	}
+
+	private void WorkspaceKeyDown(object? sender, KeyEventArgs e)
+	{
+		if (DataContext is not AgentWorkspaceViewModel vm) return;
+		if (e.KeyModifiers is KeyModifiers.Control or KeyModifiers.Meta)
+		{
+			switch (e.Key)
+			{
+				case Key.B:
+					vm.IsSidebarVisible = !vm.IsSidebarVisible;
+					break;
+				case Key.K:
+					vm.IsSidebarVisible = true;
+					HistorySearch.Focus();
+					HistorySearch.SelectAll();
+					break;
+				case Key.N when !vm.IsBusy:
+					vm.NewConversationCommand.Execute(null);
+					ChatInput.Focus();
+					break;
+				default: return;
+			}
+			e.Handled = true;
+		}
+		else if (e.Key == Key.Escape && e.KeyModifiers == KeyModifiers.None)
+		{
+			if (HistorySearch.IsFocused) { vm.HistoryQuery = ""; ChatInput.Focus(); }
+			else if (vm.CanCancel && (ChatInput.IsFocused || ChatScroll.IsKeyboardFocusWithin)) vm.CancelCommand.Execute(null);
+			else return;
+			e.Handled = true;
+		}
+	}
+
+	private void FocusComposer(object? sender, RoutedEventArgs e) => ChatInput.Focus();
+
+	private void OpenSettings(object? sender, RoutedEventArgs e)
+	{
+		if (DataContext is not AgentWorkspaceViewModel vm) return;
+		vm.IsSidebarVisible = true;
+		AgentSettings.IsExpanded = true;
+		Dispatcher.UIThread.Post(() =>
+		{
+			EndpointInput.BringIntoView();
+			if (vm.CanEditSettings) EndpointInput.Focus();
+		}, DispatcherPriority.Loaded);
+	}
+
+	private async void CopyReply(object? sender, RoutedEventArgs e)
+	{
+		if (sender is not Button button || TopLevel.GetTopLevel(this)?.Clipboard is not { } clipboard) return;
+		var text = button.DataContext switch
+		{
+			ChatEntryViewModel reply => reply.Text,
+			ReplyBlock block => block.Text,
+			_ => null
+		};
+		if (text is null) return;
+		try
+		{
+			await clipboard.SetTextAsync(text);
+			ToolTip.SetTip(button, "已复制");
+			ToolTip.SetIsOpen(button, true);
+			DispatcherTimer.RunOnce(() =>
+			{
+				ToolTip.SetIsOpen(button, false);
+				ToolTip.SetTip(button, button.DataContext is ReplyBlock ? null : "复制回复");
+			}, TimeSpan.FromSeconds(1));
+		}
+		catch (Exception ex) { if (_messagesOwner is { } vm) vm.Status = "复制失败。" + ex.Message; }
 	}
 
 	private void QueueScroll()
@@ -153,31 +241,29 @@ public partial class AgentView : UserControl
 	private async void SessionItemClicked(object? sender, RoutedEventArgs e)
 	{
 		if (sender is not Control { DataContext: StoredConversation session } || DataContext is not AgentWorkspaceViewModel viewModel) return;
-		viewModel.SelectedSession = session;
 		await viewModel.SwitchToSessionAsync(session);
 	}
 
 	private async void RenameSessionClicked(object? sender, RoutedEventArgs e)
 	{
 		if (sender is not MenuItem { DataContext: StoredConversation session } || DataContext is not AgentWorkspaceViewModel viewModel) return;
-		viewModel.SelectedSession = session;
 		var nameInput = new TextBox { Text = session.Name, MinWidth = 280 };
 		var error = new TextBlock { TextWrapping = Avalonia.Media.TextWrapping.Wrap };
 		var dialog = new Window
 		{
-			Title = "重命名历史会�?",
+			Title = "重命名会话",
 			Width = 400,
 			Height = 190,
 			CanResize = false,
 			WindowStartupLocation = WindowStartupLocation.CenterOwner
 		};
-		var saveButton = new Button { Content = "保存", MinWidth = 80 };
+		var saveButton = new Button { Content = "保存", MinWidth = 80, IsDefault = true };
 		saveButton.Click += (_, _) =>
 		{
 			if (viewModel.RenameSession(session, nameInput.Text ?? "")) dialog.Close();
 			else error.Text = viewModel.Status;
 		};
-		var cancelButton = new Button { Content = "取消", MinWidth = 80 };
+		var cancelButton = new Button { Content = "取消", MinWidth = 80, IsCancel = true };
 		cancelButton.Click += (_, _) => dialog.Close();
 		dialog.Content = new StackPanel
 		{
@@ -199,26 +285,33 @@ public partial class AgentView : UserControl
 		};
 		if (TopLevel.GetTopLevel(this) is not Window owner)
 		{
-			viewModel.Status = "无法打开重命名窗口�??";
+			viewModel.Status = "无法打开重命名窗口。";
 			return;
 		}
+		dialog.Opened += (_, _) => { nameInput.Focus(); nameInput.SelectAll(); };
 		await dialog.ShowDialog(owner);
-		nameInput.Focus();
 	}
 
 	private async void DeleteSessionClicked(object? sender, RoutedEventArgs e)
 	{
 		if (sender is not MenuItem { DataContext: StoredConversation session } || DataContext is not AgentWorkspaceViewModel viewModel) return;
-		viewModel.SelectedSession = session;
 		await viewModel.DeleteSessionAsync(session);
 	}
 
 	private async void ChatInputKeyDown(object? sender, KeyEventArgs e)
 	{
-		if (e.Key != Key.Enter || e.KeyModifiers != KeyModifiers.None) return;
+		if (e.KeyModifiers != KeyModifiers.None || DataContext is not AgentWorkspaceViewModel viewModel) return;
+		if (e.Key == Key.Up && string.IsNullOrEmpty(ChatInput.Text) &&
+			viewModel.ChatItems.LastOrDefault(c => c.IsUser) is { } previous)
+		{
+			viewModel.Input = previous.Text;
+			ChatInput.CaretIndex = previous.Text.Length;
+			e.Handled = true;
+			return;
+		}
+		if (e.Key != Key.Enter) return;
 		e.Handled = true;
-		if (DataContext is AgentWorkspaceViewModel viewModel && viewModel.CanSend)
-			await viewModel.SendCommand.ExecuteAsync(null);
+		if (viewModel.CanSubmit) await viewModel.SendCommand.ExecuteAsync(null);
 	}
 
 	private async void ScriptInputKeyDown(object? sender, KeyEventArgs e)

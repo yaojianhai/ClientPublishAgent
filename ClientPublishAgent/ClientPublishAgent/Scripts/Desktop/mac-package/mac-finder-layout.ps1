@@ -87,3 +87,69 @@ function New-MacFinderLayout {
 	[Array]::Clear($layout, $newData + $dataSize, $end - $newData - $dataSize)
 	[IO.File]::WriteAllBytes($Destination, $layout)
 }
+
+function Initialize-MacFinderBackground {
+	param([string]$BackgroundPath, [string]$LayoutTool)
+	$normal = Join-Path $PSScriptRoot 'finder-background.png'
+	$retina = Join-Path $PSScriptRoot 'finder-background@2x.png'
+	$source = Join-Path $PSScriptRoot 'set-finder-background.c'
+	foreach ($asset in $normal, $retina, $source) {
+		if (!(Test-Path -LiteralPath $asset -PathType Leaf)) { throw "未找到 DMG 安装窗口资源：$asset" }
+	}
+	Assert-FinderBackground $normal 1
+	Assert-FinderBackground $retina 2
+	# 两档背景共用同一逻辑尺寸，Finder 可按显示器像素密度选择。
+	New-Item -ItemType Directory -Path (Split-Path -Parent $BackgroundPath) -Force | Out-Null
+	Invoke-NativeCommand 'tiffutil' @('-cathidpicheck', $normal, $retina, '-out', $BackgroundPath)
+	if (!(Test-Path -LiteralPath $BackgroundPath -PathType Leaf) -or (Get-Item -LiteralPath $BackgroundPath -Force).Length -eq 0) {
+		throw "未生成 DMG 高清背景：$BackgroundPath"
+	}
+	Invoke-NativeCommand 'xcrun' @('clang', '-Wno-deprecated-declarations', $source,
+		'-framework', 'CoreServices', '-framework', 'CoreFoundation', '-o', $LayoutTool)
+}
+
+function New-MacFinderDmg {
+	param(
+		[Parameter(Mandatory)][string]$Contents,
+		[Parameter(Mandatory)][string]$VolumeName,
+		[Parameter(Mandatory)][string]$Layout,
+		[Parameter(Mandatory)][string]$LayoutTool,
+		[Parameter(Mandatory)][string]$BackgroundName,
+		[Parameter(Mandatory)][string]$Destination
+	)
+	$work = Split-Path -Parent ([IO.Path]::GetFullPath($Destination))
+	$writable = Join-Path $work 'WarrenqF1.rw.dmg'
+	Invoke-NativeCommand 'hdiutil' @('create', '-volname', $VolumeName, '-srcfolder', $Contents, '-ov', '-format', 'UDRW', $writable)
+
+	# 让系统按卷名挂载，避免把打包机的随机暂存路径写进背景别名。同名卷可能带数字后缀。
+	$attached = Invoke-NativeCommand 'hdiutil' @('attach', '-plist', '-nobrowse', '-noverify', '-noautoopen', '-readwrite', $writable)
+	$info = [xml]($attached -join "`n")
+	$entities = '/plist/dict/key[.="system-entities"]/following-sibling::array[1]/dict'
+	$mounts = $info.SelectNodes("$entities/key[.='mount-point']/following-sibling::string[1]")
+	if ($mounts.Count -ne 1 -or [string]::IsNullOrWhiteSpace($mounts[0].InnerText)) {
+		$device = $info.SelectSingleNode("$entities/key[.='dev-entry']/following-sibling::string[1]")
+		if ($device) { Invoke-NativeCommand 'hdiutil' @('detach', $device.InnerText) }
+		throw '无法确定安装镜像的唯一挂载目录。'
+	}
+	$mount = $mounts[0].InnerText
+	try {
+		Invoke-NativeCommand $LayoutTool @($Layout, $mount, (Join-Path $mount $BackgroundName))
+		Invoke-NativeCommand 'SetFile' @('-a', 'C', $mount)
+		Invoke-NativeCommand 'SetFile' @('-a', 'V', (Join-Path $mount '.VolumeIcon.icns'))
+	}
+	finally {
+		Invoke-NativeCommand 'hdiutil' @('detach', $mount)
+	}
+
+	Invoke-NativeCommand 'hdiutil' @('convert', $writable, '-format', 'UDZO', '-o', $Destination)
+	# 改用不同的挂载点，从压缩后的 .DS_Store 回读并验证背景，失败时禁止进入签名和公证。
+	$checkMount = Join-Path $work 'verify-mount'
+	New-Item -ItemType Directory -Path $checkMount -Force | Out-Null
+	Invoke-NativeCommand 'hdiutil' @('attach', '-readonly', '-nobrowse', '-noverify', '-noautoopen', '-mountpoint', $checkMount, $Destination)
+	try {
+		Invoke-NativeCommand $LayoutTool @('--verify', $checkMount, (Join-Path $checkMount $BackgroundName))
+	}
+	finally {
+		Invoke-NativeCommand 'hdiutil' @('detach', $checkMount)
+	}
+}

@@ -373,10 +373,7 @@ $repoRoot = if ([string]::IsNullOrWhiteSpace($SourceDirectory)) { Split-Path -Pa
 $RootDirectory = if ([string]::IsNullOrWhiteSpace($RootDirectory)) { Resolve-DesktopPublishRootDirectory -RuntimeIdentifier $RuntimeIdentifier -RepositoryRoot $repoRoot } else { $RootDirectory }
 
 $finderLayout = Join-Path $PSScriptRoot "finder-layout.dsstore"
-$finderBackground = Join-Path $PSScriptRoot "finder-background.png"
-$finderBackgroundRetina = Join-Path $PSScriptRoot "finder-background@2x.png"
-$backgroundName = ".background.tiff"
-$finderLayoutSource = Join-Path $PSScriptRoot "set-finder-background.c"
+$backgroundName = ".background/install.tiff"
 
 $usingDefaultPublishDirectory = [string]::IsNullOrWhiteSpace($PublishDirectory)
 if ([string]::IsNullOrWhiteSpace($PublishDirectory)) {
@@ -400,14 +397,10 @@ if (-not (Test-Path -LiteralPath $iconFile -PathType Leaf)) {
 	throw "未找到 macOS 应用图标：$iconFile"
 }
 
-foreach ($asset in @($finderLayout, $finderBackground, $finderBackgroundRetina, $finderLayoutSource)) {
-	if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) {
-		throw "未找到 DMG 安装窗口资源：$asset"
-	}
+if (-not (Test-Path -LiteralPath $finderLayout -PathType Leaf)) {
+	throw "未找到 DMG 安装窗口资源：$finderLayout"
 }
 
-Assert-FinderBackground $finderBackground 1
-Assert-FinderBackground $finderBackgroundRetina 2
 $mainExecutableName = "WarrenqF1.Desktop"
 $applicationName = "Warrenq F1"
 $dmgPrefix = "WarrenqF1"
@@ -450,22 +443,13 @@ $resourcesDirectory = Join-Path $appBundle "Contents/Resources"
 $dmgContentsDirectory = Join-Path $stagingDirectory "dmg-contents"
 $dmgFile = Join-Path $OutputDirectory ("$dmgPrefix-$Version-$RuntimeIdentifier.dmg")
 $pendingDmgFile = Join-Path $stagingDirectory ("$dmgPrefix-$Version-$RuntimeIdentifier.dmg")
-$writableDmgFile = Join-Path $stagingDirectory "WarrenqF1.rw.dmg"
-$mountPoint = Join-Path $stagingDirectory "mount"
-$dmgAttached = $false
 
 try {
 	New-Item -ItemType Directory -Path $macOsDirectory, $resourcesDirectory, $dmgContentsDirectory -Force | Out-Null
 	$finderLayoutTool = Join-Path $stagingDirectory "set-finder-background"
 	$bundleLayout = Join-Path $stagingDirectory "bundle-layout.dsstore"
 	New-MacFinderLayout -Template $finderLayout -BundleName ([IO.Path]::GetFileName($appBundle)) -Destination $bundleLayout
-	# 两档背景共用同一逻辑尺寸，Finder 可按显示器像素密度选择。
-	$backgroundPath = Join-Path $dmgContentsDirectory $backgroundName
-	Invoke-NativeCommand -Name "tiffutil" -Arguments @("-cathidpicheck", $finderBackground, $finderBackgroundRetina, "-out", $backgroundPath)
-	if (!(Test-Path -LiteralPath $backgroundPath -PathType Leaf) -or (Get-Item -LiteralPath $backgroundPath -Force).Length -eq 0) {
-		throw "未生成 DMG 高清背景：$backgroundPath"
-	}
-	Invoke-NativeCommand -Name "xcrun" -Arguments @("clang", "-Wno-deprecated-declarations", $finderLayoutSource, "-framework", "CoreServices", "-framework", "CoreFoundation", "-o", $finderLayoutTool)
+	Initialize-MacFinderBackground -BackgroundPath (Join-Path $dmgContentsDirectory $backgroundName) -LayoutTool $finderLayoutTool
 	Get-ChildItem -LiteralPath $PublishDirectory -Force |
 		Copy-Item -Destination $macOsDirectory -Recurse -Force
 	Move-MacOfficeResources -MacOsDirectory $macOsDirectory -ResourcesDirectory $resourcesDirectory
@@ -577,24 +561,8 @@ try {
 	Copy-Item -LiteralPath $iconFile -Destination (Join-Path $dmgContentsDirectory ".VolumeIcon.icns") -Force
 
 	Write-Host '[阶段] 创建 DMG'
-	Invoke-NativeCommand -Name "hdiutil" -Arguments @("create", "-volname", "安装 $applicationName", "-srcfolder", $dmgContentsDirectory, "-ov", "-format", "UDRW", $writableDmgFile)
-	New-Item -ItemType Directory -Path $mountPoint -Force | Out-Null
-	try {
-		Invoke-NativeCommand -Name "hdiutil" -Arguments @("attach", "-nobrowse", "-noverify", "-noautoopen", "-readwrite", "-mountpoint", $mountPoint, $writableDmgFile)
-		$dmgAttached = $true
-		# 写入背景与预设图标布局，无需启动 Finder 或申请自动化权限。
-		Invoke-NativeCommand -Name $finderLayoutTool -Arguments @($bundleLayout, (Join-Path $mountPoint $backgroundName), (Join-Path $mountPoint ".DS_Store"))
-		$volumeIcon = Join-Path $mountPoint ".VolumeIcon.icns"
-		Invoke-NativeCommand -Name "SetFile" -Arguments @("-a", "C", $mountPoint)
-		Invoke-NativeCommand -Name "SetFile" -Arguments @("-a", "V", $volumeIcon)
-	}
-	finally {
-		if ($dmgAttached) {
-			Invoke-NativeCommand -Name "hdiutil" -Arguments @("detach", $mountPoint)
-			$dmgAttached = $false
-		}
-	}
-	Invoke-NativeCommand -Name "hdiutil" -Arguments @("convert", $writableDmgFile, "-format", "UDZO", "-o", $pendingDmgFile)
+	New-MacFinderDmg -Contents $dmgContentsDirectory -VolumeName "安装 $applicationName" -Layout $bundleLayout `
+		-LayoutTool $finderLayoutTool -BackgroundName $backgroundName -Destination $pendingDmgFile
 	$diskImageIdentifier = "$BundleIdentifier.dmg"
 	Write-Host "使用 Developer ID 身份签名 DMG：$SigningIdentity"
 	Invoke-NativeCommand -Name "codesign" -Arguments @("--force", "--timestamp", "--sign", $SigningIdentity, "--identifier", $diskImageIdentifier, $pendingDmgFile)
@@ -605,9 +573,6 @@ try {
 	Complete-MacDmgNotarization -CheckpointPath $checkpointPath -OutputDirectory $OutputDirectory
 }
 finally {
-	if ($dmgAttached) {
-		Invoke-NativeCommand -Name "hdiutil" -Arguments @("detach", $mountPoint)
-	}
 	if (Test-Path -LiteralPath $stagingDirectory) {
 		Remove-Item -LiteralPath $stagingDirectory -Recurse -Force
 	}

@@ -1,4 +1,5 @@
 #include <CoreServices/CoreServices.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,15 +14,50 @@ static int fail(const char *message)
     return EXIT_FAILURE;
 }
 
+// 从只读成品重新解析别名。即使有同名卷，也必须命中当前镜像内的文件。
+static int verifyBackground(CFDictionaryRef settings, const char *root, const char *background)
+{
+    CFNumberRef type = CFDictionaryGetValue(settings, CFSTR("backgroundType"));
+    CFDataRef data = CFDictionaryGetValue(settings, CFSTR("backgroundImageAlias"));
+    int value = 0;
+    if (!type || CFGetTypeID(type) != CFNumberGetTypeID() ||
+        !CFNumberGetValue(type, kCFNumberIntType, &value) || value != 2 ||
+        !data || CFGetTypeID(data) != CFDataGetTypeID() || CFDataGetLength(data) < 8)
+        return fail("DMG 的 Finder 布局没有设置图片背景。");
+
+    FSRef base, expected, resolved;
+    Boolean directory = 0, changed = 0;
+    if (FSPathMakeRef((const UInt8 *)root, &base, NULL) != noErr ||
+        FSPathMakeRef((const UInt8 *)background, &expected, &directory) != noErr || directory)
+        return fail("找不到成品 DMG 内的安装背景图。");
+
+    Handle copy = NULL;
+    if (PtrToHand(CFDataGetBytePtr(data), &copy, CFDataGetLength(data)) != noErr)
+        return fail("无法读取 DMG 背景文件别名。");
+    OSErr status = FSResolveAliasWithMountFlags(&base, (AliasHandle)copy, &resolved,
+        &changed, kResolveAliasFileNoUI);
+    DisposeHandle(copy);
+    if (status != noErr || FSCompareFSRefs(&resolved, &expected) != noErr)
+        return fail("重新挂载后无法通过 Finder 别名定位当前 DMG 的安装背景图。");
+    return EXIT_SUCCESS;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 4)
-        return fail("用法：set-finder-background <布局模板> <镜像内背景图> <镜像内 .DS_Store>");
+        return fail("用法：set-finder-background <布局模板或 --verify> <挂载目录> <镜像内背景图>");
+
+    const int verify = strcmp(argv[1], "--verify") == 0;
+    const char *root = argv[2], *background = argv[3];
+    char store[PATH_MAX];
+    int length = snprintf(store, sizeof store, "%s/.DS_Store", root);
+    if (length < 0 || (size_t)length >= sizeof store)
+        return fail("DMG 挂载目录过长。");
 
     uint8_t layout[layoutSize];
-    FILE *input = fopen(argv[1], "rb");
+    FILE *input = fopen(verify ? store : argv[1], "rb");
     if (!input)
-        return fail("无法打开 Finder 布局模板。");
+        return fail("无法打开 Finder 布局文件。");
     size_t count = fread(layout, 1, sizeof layout, input);
     int extra = fgetc(input);
     fclose(input);
@@ -55,10 +91,16 @@ int main(int argc, char **argv)
     if (!settings || CFGetTypeID(settings) != CFDictionaryGetTypeID())
         return fail("无法读取 Finder 布局背景设置。");
 
-    // 由 macOS 为已挂载镜像内的文件生成别名，记录卷和文件标识。
+    if (verify) {
+        int result = verifyBackground((CFDictionaryRef)settings, root, background);
+        CFRelease(settings);
+        return result;
+    }
+
+    // 以 .DS_Store 所在目录为起点，保留相对查找信息，挂载路径改变后仍能定位。
     AliasHandle alias = NULL;
     Boolean isDirectory = 0;
-    if (FSNewAliasFromPath(NULL, argv[2], 0, &alias, &isDirectory) != noErr || !alias)
+    if (FSNewAliasFromPath(root, background, 0, &alias, &isDirectory) != noErr || !alias || isDirectory)
         return fail("无法生成 DMG 背景文件别名。");
     CFDataRef aliasData = CFDataCreate(kCFAllocatorDefault, (const UInt8 *)*alias, GetAliasSize(alias));
     DisposeHandle((Handle)alias);
@@ -90,7 +132,7 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < 4; i++)
         layout[lengthOffset + i] = (uint8_t)(size >> (24 - 8 * i));
 
-    FILE *output = fopen(argv[3], "wb");
+    FILE *output = fopen(store, "wb");
     if (!output)
         return fail("无法写入 DMG 的 Finder 布局。");
     count = fwrite(layout, 1, sizeof layout, output);

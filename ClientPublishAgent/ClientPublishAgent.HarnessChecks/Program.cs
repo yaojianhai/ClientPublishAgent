@@ -1056,6 +1056,12 @@ finally
         Check(answer.Text.StartsWith("SHA-256") && model.Requests.Count == requests + 1, "a normal answer uses one request");
 
         requests = model.Requests.Count;
+        model.EnqueueText("我可以创建文件，请提供文件名和内容？");
+        var question = await workspace.SendAsync("创建一个文件", cancellationToken: token);
+        Check(question.Text.EndsWith('？') && model.Requests.Count == requests + 1,
+            "a clarification is displayed once without an execution retry");
+
+        requests = model.Requests.Count;
         model.EnqueueText("我会创建文件。");
         model.EnqueueText("我将开始写入。");
         var stalled = await workspace.SendAsync("直接创建另一个文件", cancellationToken: token);
@@ -1728,12 +1734,25 @@ finally
                         }
                         await LayoutAsync();
                         var details = view.FindControl<Border>("DetailsPanel")!;
+                        var composer = view.FindControl<TextBox>("ChatInput")!;
+                        void Press(Key key, KeyModifiers modifiers = KeyModifiers.None) =>
+                            composer.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = key, KeyModifiers = modifiers });
                         var toggle = view.FindControl<Avalonia.Controls.Primitives.ToggleButton>("DetailsToggle")!;
                         var sidebarSplitter = view.FindControl<GridSplitter>("SidebarSplitter")!;
                         var detailsSplitter = view.FindControl<GridSplitter>("DetailsSplitter")!;
+                        Check(!details.IsVisible && toggle.IsChecked == false && !detailsSplitter.IsVisible &&
+                            !view.FindControl<ScrollViewer>("ChatScroll")!.IsVisible, "empty workspace opens without a detail panel or transcript");
+                        Press(Key.B, KeyModifiers.Control);
+                        await LayoutAsync();
+                        Check(!ui.IsSidebarVisible && !sidebarSplitter.IsVisible, "Ctrl+B hides the session sidebar");
+                        Press(Key.K, KeyModifiers.Control);
+                        await LayoutAsync();
+                        Check(ui.IsSidebarVisible && sidebarSplitter.IsVisible, "Ctrl+K brings back history search");
+                        toggle.IsChecked = true;
+                        await LayoutAsync();
                         var initialDetailsWidth = details.Bounds.Width;
                         Check(details.IsVisible && toggle.IsChecked == true && initialDetailsWidth >= 300,
-                            "task details respect the minimum width at startup");
+                            "task details respect the minimum width when opened");
                         window.Width = 1280;
                         await LayoutAsync();
                         Check(details.Bounds.Width > initialDetailsWidth + 20,
@@ -1745,11 +1764,13 @@ finally
                             detailsSplitter.IsVisible, "both side panels expose column-resizing splitters");
                         toggle.IsChecked = false;
                         await LayoutAsync();
-                        Check(!details.IsVisible && !detailsSplitter.IsVisible && !ui.IsDetailsVisible && view.FindControl<ScrollViewer>("ChatScroll")!.Bounds.Width > 500,
+                        Check(!details.IsVisible && !detailsSplitter.IsVisible && !ui.IsDetailsVisible && view.FindControl<Border>("Composer")!.Bounds.Width > 500,
                             "hiding task details expands the conversation");
                         toggle.IsChecked = true;
                         await LayoutAsync();
                         Check(details.IsVisible && ui.IsDetailsVisible, "task details reopen from the toolbar");
+                        toggle.IsChecked = false;
+                        await LayoutAsync();
                         Check(view.FindControl<Expander>("AgentSettings") is not null && view.FindControl<Expander>("AgentCapabilities") is not null,
                             "agent configuration and capability controls remain accessible");
                         await ui.InitializeOnStartupAsync();
@@ -1776,6 +1797,17 @@ finally
                             await ui.SendCommand.ExecuteAsync(null);
                             var historyOrderBeforeSwitch = ui.Sessions.Select(s => s.Id).ToArray();
                             var earlierSession = ui.Sessions.Single(s => s.Id == earlierSessionId);
+                            ui.Input = "draft for second conversation";
+                            ui.HistoryQuery = "TURN REPLY";
+                            Check(ui.VisibleSessions.Single().Id == earlierSessionId && ui.Sessions.Count == 2,
+                                "search matches message text locally without rewriting session history");
+                            ui.HistoryQuery = "";
+                            await ui.SwitchToSessionAsync(earlierSession);
+                            Check(ui.Input == "", "a draft is not copied into another session");
+                            await ui.SwitchToSessionAsync(ui.Sessions.Single(s => s.Id != earlierSessionId));
+                            Check(ui.Input == "draft for second conversation" &&
+                                !store.Load(ui.SelectedSession!.Id).Transcript.Contains("draft for second conversation"),
+                                "draft is restored in its original session without being sent or saved");
                             await ui.SwitchToSessionAsync(earlierSession);
                             Check(ui.SelectedSession?.Id == earlierSessionId && ui.Sessions.Select(s => s.Id).SequenceEqual(historyOrderBeforeSwitch),
                                 "opening a history item does not reorder the history list");
@@ -1856,7 +1888,16 @@ finally
                             completion.TrySetResult();
                             return;
                         }
+                        ui.Model = "";
+                        ui.Input = "unsent draft";
+                        var beforeSetup = model.Requests.Count;
+                        await ui.SendCommand.ExecuteAsync(null);
+                        Check(!ui.IsConnected && ui.NeedsSetup && ui.Input == "unsent draft" && model.Requests.Count == beforeSetup,
+                            "missing setup preserves the draft without opening a session or submitting anything");
                         ui.Model = "startup-selected-model";
+                        await ui.InitializeOnStartupAsync();
+                        ui.Input = "";
+                        ui.Model = "updated-before-first-send";
                         Check(view.FindControl<Button>("NewConversationButton")!.IsEnabled,
                             "new-conversation button remains clickable in an untouched workspace");
                         await ui.NewConversationCommand.ExecuteAsync(null);
@@ -1872,8 +1913,18 @@ finally
                         Check(ui.Sessions.Single().Binding == ui.Profiles.Single().Binding,
                             "profile edits in the startup blank conversation apply before its first request");
                         Check(ui.CanEditSettings, "agent settings remain editable after the first interaction");
+                        await LayoutAsync();
+                        Check(!ui.CanSubmit && ui.ActivityText == "" && ui.Status == "" && !view.FindControl<Button>("SendButton")!.IsEnabled,
+                            "no duplicate status after a reply and blank input cannot be sent");
+                        Press(Key.Up);
+                        Check(ui.Input == "hello chat", "up recalls the last user message into an empty composer");
+                        ui.Input = "keep my edits";
+                        Press(Key.Up);
+                        Check(ui.Input == "keep my edits", "up does not overwrite a draft");
+                        ui.Input = "";
                         ui.Model = "post-interaction-model";
                         ui.SaveProfileCommand.Execute(null);
+                        Check(ui.ActiveModel == "updated-before-first-send", "composer shows the active model until a new session opens");
                         var updatedBinding = ui.Profiles.Single().Binding;
                         Check(ui.CanEditSettings && ui.Status.Contains("新会话将使用最新设置"),
                             "saved profile changes remain available and clearly apply to new sessions");
@@ -1892,6 +1943,10 @@ finally
                             "new conversations use profile changes saved after prior interaction");
                         var cards = ui.ChatItems.Where(c => c.IsPendingApproval).ToArray();
                         var once = cards.Single(c => c.Text.Contains("chat-once.txt"));
+                        await LayoutAsync();
+                        Check(once.ActionTitle == "写入文件" && once.Preview == "chat-once.txt" &&
+                            view.GetVisualDescendants().OfType<Border>().Count(b => b.Classes.Contains("tool") && b.IsEffectivelyVisible) == 2,
+                            "pending operations show their target with independent approval cards");
                         var denied = cards.Single(c => c.Text.Contains("chat-denied.txt"));
                         var choosing = ui.AllowOnceCommand.ExecuteAsync(once);
                         Check(!once.IsPendingApproval && denied.IsPendingApproval, "chosen card collapses immediately without dismissing other requests");
@@ -1901,6 +1956,18 @@ finally
                         Check(!ui.ChatItems.Any(c => c.IsPendingApproval) && File.ReadAllText(Path.Combine(root, "chat-once.txt")) == "once" &&
                             !File.Exists(Path.Combine(root, "chat-denied.txt")), "collapsed cards preserve independent allow and deny decisions");
                         var requests = model.Requests.Count;
+                        await LayoutAsync();
+                        Check(!once.IsGrouped && denied.IsGrouped && once.DecisionSummary.Contains("已拒绝") &&
+                            once.DecisionDetails.Contains("chat-once.txt") && once.DecisionDetails.Contains("chat-denied.txt"),
+                            "a batch collapses to one row and preserves each decision");
+                        var markdown = "## 示例\n正文 **说明**\n```powershell\nGet-Content app.json\n```\n- 完成";
+                        ui.ChatItems.Last().Text = markdown;
+                        await LayoutAsync();
+                        Check(ui.ChatItems.Last().ReplyBlocks!.Single(b => b.IsCode).Text == "Get-Content app.json\n" &&
+                            view.GetVisualDescendants().OfType<Button>().Any(b => b.Content?.ToString() == "复制代码" && b.IsEffectivelyVisible) &&
+                            ReplyBlock.Split("前文\n```\na").Single().Text == "前文\n```\na",
+                            "fenced code has a separate copy target and unfinished fences retain their original text");
+                        ui.ChatItems.Last().Text = "batch completed";
                         await ui.AllowOnceCommand.ExecuteAsync(once);
                         Check(model.Requests.Count == requests, "resolved card cannot replay authorization");
 
@@ -1959,6 +2026,8 @@ finally
                         await ui.RestoreSessionCommand.ExecuteAsync(null);
                         Check(ui.ChatItems.Count == saved.Messages!.Count && !ui.ChatItems.Any(c => c.IsPendingApproval) && !ui.SessionApprovalEnabled,
                             "message history restores without actionable approval cards or session grants");
+                        Check(ui.ChatItems.Any(c => c.IsGrouped) && ui.ChatItems.Any(c => c.DecisionSummary.Contains("已拒绝")),
+                            "restored decisions remain compact and non-actionable");
 
                         ui.Input = "cancel pending";
                         model.EnqueueTool("write_workspace_file", new { path = "chat-cancelled.txt", content = "blocked" });
@@ -3036,7 +3105,10 @@ finally
             File.WriteAllText(Path.Combine(scripts, "publish-config.json"), JsonSerializer.Serialize(new { RootDirectory = root }));
             var injection = "https://host/'; Write-Output 'injected";
             var command = TaskCatalog.Get("windows-package").Prepare(new PluginRequest("windows-package", root, "win-x64", "1.0.0", "1.0.1", injection));
-            Check(command.Arguments.Last() == injection && !command.Arguments.Contains("-Command"), "plugin parameters use argument boundaries, not shell interpolation");
+            var hostIndex = command.Arguments.ToList().IndexOf("-OssHost");
+            Check(hostIndex >= 0 && command.Arguments.ElementAtOrDefault(hostIndex + 1) == injection &&
+                command.Arguments.Count(arg => arg == injection) == 1 && !command.Arguments.Contains("-Command"),
+                "plugin parameters use argument boundaries, not shell interpolation");
             var aotIndex = command.Arguments.ToList().IndexOf("-PublishAot");
             Check(aotIndex >= 0 && command.Arguments[aotIndex + 1] == "true", "manual packaging defaults to Native AOT");
             var nonAotCommand = TaskCatalog.Get("windows-package").Prepare(new PluginRequest("windows-package", root, "win-x64", "1.0.0", "1.0.1", "", PublishAot: false));
@@ -3063,7 +3135,21 @@ finally
         Check(ui.ModeText == "自动执行", "startup uses execute mode (shown as " + ui.ModeText + ")");
         ui.Input = "first UI question";
         model.EnqueueText("first UI answer");
-        await ui.SendCommand.ExecuteAsync(null);
+        // This console fixture has no Avalonia main loop. Pump the streaming and save
+        // callbacks on the dispatcher owner until the turn completes, with a deadline.
+        var dispatcher = Dispatcher.UIThread;
+        using (var sendTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            sendTimeout.CancelAfter(TimeSpan.FromSeconds(10));
+            var send = ui.SendCommand.ExecuteAsync(null);
+            while (!send.IsCompleted)
+            {
+                sendTimeout.Token.ThrowIfCancellationRequested();
+                dispatcher.RunJobs();
+                Thread.Sleep(5);
+            }
+            await send;
+        }
         Check(ui.IsConnected && ui.Sessions.Count == 1 && ui.Sessions.Single().Name == "first UI question",
             "first UI question creates the titled persistent conversation");
         await ui.DisconnectCommand.ExecuteAsync(null);
