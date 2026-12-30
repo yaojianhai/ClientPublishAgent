@@ -20,12 +20,13 @@ try {
 	Set-Content -LiteralPath (Join-Path $root 'backup-staging-release.ps1') -Value 'function Backup-StagingRelease {}'
 	Set-Content -LiteralPath (Join-Path $updates 'oss_config.json') -Value 'legacy feed'
 	Set-Content -LiteralPath (Join-Path $mac 'package-mac.ps1') -Value @'
-param($RuntimeIdentifier,$RootDirectory,$PublishDirectory,$OutputDirectory,$SigningIdentity,$NotaryKeychainProfile,$BundleIdentifier)
+param($RuntimeIdentifier,$RootDirectory,$PublishDirectory,$OutputDirectory,$SigningIdentity,$NotaryKeychainProfile,$BundleIdentifier,[switch]$Beta)
 if ($SigningIdentity -ne 'test identity' -or $NotaryKeychainProfile -ne 'test profile') { throw 'Missing signing settings.' }
 if (Test-Path -LiteralPath (Join-Path $RootDirectory 'fail')) { throw 'Simulated notarization failure.' }
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $version = (Get-Content -LiteralPath (Join-Path $PublishDirectory 'generalupdate.manifest.json') -Raw | ConvertFrom-Json).clientVersion
-Set-Content -LiteralPath (Join-Path $OutputDirectory "WarrenqF1-$version-$RuntimeIdentifier.dmg") -Value ("signed $version " * 10)
+$prefix = if ($Beta) { 'WarrenqF1-beta' } else { 'WarrenqF1' }
+Set-Content -LiteralPath (Join-Path $OutputDirectory "$prefix-$version-$RuntimeIdentifier.dmg") -Value ("signed $version " * 10)
 '@
 	function uname { $global:LASTEXITCODE = 0; return 'arm64' }
 	$params = @{
@@ -52,12 +53,12 @@ Set-Content -LiteralPath (Join-Path $OutputDirectory "WarrenqF1-$version-$Runtim
 	$params.CurrentVersion = '1.0.1'
 	$params.NextVersion = '1.0.2'
 	$env:MAC_BINARY_DELTA_TOOL = 'fixture-binary-delta'
+	$deltaCall = @{}
 	Set-Content -LiteralPath (Join-Path $mac 'mac-bundle-delta.ps1') -Value @'
 function New-MacBundleDelta {
 	param($Tool,$BaselineDmg,$TargetDmg,$WorkDirectory,$Identity,$BundleIdentifier,$CurrentVersion,$NextVersion)
-	if ($Tool -cne 'fixture-binary-delta' -or (Split-Path $BaselineDmg -Leaf) -cne 'app_v1.0.0_to_v1.0.1.dmg') {
-		throw 'Expected the previously released signed DMG as baseline.'
-	}
+	$deltaCall.Baseline = $BaselineDmg
+	if ($Tool -cne 'fixture-binary-delta') { throw 'Unexpected delta tool.' }
 	[void][IO.Directory]::CreateDirectory($WorkDirectory)
 	$image = Join-Path $WorkDirectory 'bundle.delta.dmg'
 	[IO.File]::WriteAllText($image, 'delta')
@@ -66,6 +67,7 @@ function New-MacBundleDelta {
 '@
 	& (Join-Path $mac 'upgrade-mac.ps1') @params
 	& (Join-Path $mac 'upgrade-mac.ps1') @params
+	if ($deltaCall.Baseline -cne $payload) { throw 'Expected the previously released signed DMG as baseline.' }
 	$original = Get-Content -LiteralPath $feed -Raw
 	$history = $original | ConvertFrom-Json -NoEnumerate
 	if ($history.Count -ne 2 -or ($history.Version -join ',') -cne '1.0.1,1.0.2' -or
@@ -78,6 +80,53 @@ function New-MacBundleDelta {
 		$history[1].Url -cne 'https://example.test/osx-arm64/app_v1.0.1_to_v1.0.2.dmg') {
 		throw 'Missing verified delta metadata or compatible full fallback.'
 	}
+
+	function Assert-DeltaBaseline($releaseRoot, $expected, [switch]$Beta) {
+		$deltaCall.Clear()
+		$runtime = Split-Path -Leaf $releaseRoot
+		$upload = $null
+		& (Join-Path $mac 'upgrade-mac.ps1') @params -Beta:$Beta -RootDirectory $releaseRoot -CurrentVersion '1.0.0' -NextVersion '1.0.1' `
+			-RuntimeIdentifier $runtime -OssHost "https://example.test/$runtime" -DeferredUpload ([ref]$upload)
+		$entry = Get-Content -LiteralPath "$releaseRoot/OutputPatchPackage/mac_app_update.json" -Raw | ConvertFrom-Json
+		if ($deltaCall.Baseline -cne $expected -or [bool]$entry.Delta -ne [bool]$expected) {
+			throw "Unexpected delta baseline: '$($deltaCall.Baseline)', expected '$expected'."
+		}
+	}
+	$betaSettings = '{"Channel":"beta","Enabled":true,"AutoInstall":true,"AppSecretKey":"fixture"}'
+	foreach ($case in @(
+		@{ Root = 'publish/osx-x64'; File = 'WarrenqF1-1.0.0-osx-x64.dmg'; Beta = $false }
+		@{ Root = 'publish-Beta/osx-x64'; File = 'WarrenqF1-beta-1.0.0-osx-x64.dmg'; Beta = $true }
+	)) {
+		$releaseRoot = Join-Path $root $case.Root
+		New-Item -ItemType Directory -Path "$releaseRoot/output", "$releaseRoot/StagingRelease" -Force | Out-Null
+		if ($case.Beta) { Set-Content -LiteralPath "$releaseRoot/StagingRelease/update-settings.json" -Value $betaSettings }
+		$installer = Join-Path $releaseRoot "output/$($case.File)"
+		Set-Content -LiteralPath $installer -Value 'first x64 installer'
+		Assert-DeltaBaseline $releaseRoot $installer -Beta:$case.Beta
+	}
+
+	$betaRoot = Join-Path $root 'publish-Beta/osx-arm64'
+	$betaOutput = Join-Path $betaRoot 'output'
+	$betaUpdates = Join-Path $betaRoot 'OutputPatchPackage'
+	New-Item -ItemType Directory -Path $betaOutput, "$betaRoot/StagingRelease" -Force | Out-Null
+	Set-Content -LiteralPath "$betaRoot/StagingRelease/update-settings.json" -Value $betaSettings
+	foreach ($other in 'WarrenqF1-1.0.0-osx-arm64.dmg', 'WarrenqF1-beta-1.0.0-osx-x64.dmg', 'WarrenqF1-beta-0.9.9-osx-arm64.dmg') {
+		Set-Content -LiteralPath (Join-Path $betaOutput $other) -Value 'wrong channel, runtime or version'
+	}
+	Assert-DeltaBaseline $betaRoot $null -Beta
+	$installer = Join-Path $betaOutput 'WarrenqF1-beta-1.0.0-osx-arm64.dmg'
+	Set-Content -LiteralPath $installer -Value 'first beta installer'
+	Assert-DeltaBaseline $betaRoot $installer -Beta
+	$previous = Join-Path $betaUpdates 'app_v0.9.9_to_v1.0.0.dmg'
+	Set-Content -LiteralPath $previous -Value 'previous update'
+	Assert-DeltaBaseline $betaRoot $previous -Beta
+	$env:MAC_DELTA_BASE_DMG = Join-Path $betaRoot 'explicit.dmg'
+	Set-Content -LiteralPath $env:MAC_DELTA_BASE_DMG -Value 'explicit baseline'
+	Assert-DeltaBaseline $betaRoot $env:MAC_DELTA_BASE_DMG -Beta
+	$env:MAC_DELTA_BASE_DMG = $null
+	Set-Content -LiteralPath "$betaUpdates/app_v0.9.8_to_v1.0.0.dmg" -Value 'another update'
+	Assert-DeltaBaseline $betaRoot $null -Beta
+
 	Set-Content -LiteralPath (Join-Path $root 'fail') -Value ''
 	$params.CurrentVersion = '1.0.2'
 	$params.NextVersion = '1.0.3'

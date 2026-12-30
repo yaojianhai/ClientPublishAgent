@@ -23,8 +23,12 @@ Sparkle 差分升级
    下载、校验或解压失败时会显示原因并继续生成全量包。
    工具的架构须覆盖目标客户端。若发行包根目录没有 LICENSE，设置 MAC_BINARY_DELTA_LICENSE 指向许可证。
    打包脚本会将工具和许可证随新应用分发。已安装的旧版升级器会先通过全量 DMG 获得新版升级器。
-2. 保留上一次实际发布的已签名 DMG 在同架构的 OutputPatchPackage。也可设置 MAC_DELTA_BASE_DMG
-   指向该架构、当前版本的正式 DMG。差分以已发布产物为基准。
+2. 请保留当前版本实际发布的已签名 DMG。脚本优先使用 MAC_DELTA_BASE_DMG 指定的文件。
+   未指定时，在同架构的 OutputPatchPackage 中查找唯一的 app_v*_to_v<当前版本>.dmg。
+   若没有匹配项，脚本会在同级 output 目录按版本、渠道和架构查找首发安装包，例如
+   测试版 osx-arm64 的 output/WarrenqF1-beta-1.0.0-osx-arm64.dmg，正式版文件名去掉 -beta。
+   若历史升级包匹配到多个文件，或两处都没有匹配项，本次仅生成全量包。
+   自定义目录或多份候选文件可通过 MAC_DELTA_BASE_DMG 指定对应架构实际发布的 DMG。
 3. 脚本重建新版并验证签名、公证票据。只有差分比全量 DMG 小才会写入清单的 Delta 字段。
    发布时上传完整 DMG 和可选的 *.delta.dmg。归档内的 mac_app_update.json 在测试站和正式站均发布为 <平台>/oss_config.json。
    未匹配基准或差分下载、验签、重建失败时，升级器会继续使用同一清单中的全量 DMG。

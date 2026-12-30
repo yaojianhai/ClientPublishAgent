@@ -42,6 +42,24 @@ function Read-SemanticVersion {
 	} while ($true)
 }
 
+function Resolve-MacDeltaBaseline {
+	param([string]$PatchDirectory, [string]$Version, [string]$InstallerPath)
+
+	if (-not [string]::IsNullOrWhiteSpace($env:MAC_DELTA_BASE_DMG)) { return $env:MAC_DELTA_BASE_DMG }
+
+	$pattern = "app_v*_to_v$Version.dmg"
+	$previous = @(Get-ChildItem -LiteralPath $PatchDirectory -File -Filter $pattern)
+	if ($previous.Count -eq 1) { return $previous[0].FullName }
+	if ($previous.Count -gt 1) {
+		Write-Warning "在 $PatchDirectory 找到多个 $Version 的基准 DMG，本次只生成全量升级包。请设置 MAC_DELTA_BASE_DMG 指向实际发布的文件。"
+		return
+	}
+
+	# 首次发布可能只有安装包，按当前版本、渠道和架构精确匹配。
+	if (Test-Path -LiteralPath $InstallerPath -PathType Leaf) { return $InstallerPath }
+	Write-Warning "未找到 $Version 的已发布 DMG，本次只生成全量升级包。已检查 $(Join-Path $PatchDirectory $pattern) 和 $InstallerPath。也可设置 MAC_DELTA_BASE_DMG。"
+}
+
 $CurrentVersion = Read-SemanticVersion -Prompt "请输入当前版本号" -Value $CurrentVersion
 $NextVersion = Read-SemanticVersion -Prompt "请输入下一版本号" -Value $NextVersion
 [version]$currentVersionValue = $null
@@ -114,18 +132,10 @@ try {
 			}
 			$deltaTool = Resolve-MacBinaryDeltaTool
 			if ($deltaTool) {
-				$baselineDmg = $env:MAC_DELTA_BASE_DMG
-				if ([string]::IsNullOrWhiteSpace($baselineDmg)) {
-					$previous = @(Get-ChildItem -LiteralPath $patchOutputDirectory -File -Filter "app_v*_to_v$CurrentVersion.dmg")
-					if ($previous.Count -eq 1) { $baselineDmg = $previous[0].FullName }
-					elseif ($previous.Count -gt 1) {
-						Write-Warning "找到多个 $CurrentVersion 的基准 DMG，请设置 MAC_DELTA_BASE_DMG 指向实际发布的文件。"
-					}
-				}
-				if ([string]::IsNullOrWhiteSpace($baselineDmg)) {
-					Write-Warning "无法确定 $CurrentVersion 的已发布 DMG，本次只生成全量升级包。查找目录：$patchOutputDirectory。也可设置 MAC_DELTA_BASE_DMG。"
-				}
-				else {
+				$installerDmg = Join-Path $RootDirectory "output/$dmgPrefix-$CurrentVersion-$RuntimeIdentifier.dmg"
+				$baselineDmg = Resolve-MacDeltaBaseline $patchOutputDirectory $CurrentVersion $installerDmg
+				if ($baselineDmg) {
+					Write-Host "macOS 差分基准 DMG：$baselineDmg"
 					$deltaWork = Join-Path $patchOutputDirectory (".mac-delta-" + [guid]::NewGuid().ToString("N"))
 					try {
 						. (Join-Path $PSScriptRoot 'mac-bundle-delta.ps1')
