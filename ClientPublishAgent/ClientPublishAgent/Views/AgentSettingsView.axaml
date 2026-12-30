@@ -1,0 +1,389 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:ClientPublishAgent.ViewModels"
+             xmlns:h="using:ClientPublishAgent.Services.Harness"
+             xmlns:conv="using:Avalonia.Data.Converters"
+             x:Class="ClientPublishAgent.Views.AgentSettingsView"
+             x:DataType="vm:AgentWorkspaceViewModel">
+    <UserControl.Styles>
+        <Style Selector="ListBoxItem">
+            <Setter Property="Padding" Value="12,10" />
+            <Setter Property="Margin" Value="0,2" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <ContentPresenter Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}"
+                                      Content="{TemplateBinding Content}" Padding="{TemplateBinding Padding}" />
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="ListBoxItem:pointerover">
+            <Setter Property="Background" Value="{DynamicResource SessionItemHoverBrush}" />
+        </Style>
+        <Style Selector="ListBoxItem:selected">
+            <Setter Property="Background" Value="{DynamicResource SessionItemBrush}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="Path.icon">
+            <Setter Property="Width" Value="16" />
+            <Setter Property="Height" Value="16" />
+            <Setter Property="Stretch" Value="Uniform" />
+            <Setter Property="Stroke" Value="{DynamicResource ActionBrush}" />
+            <Setter Property="StrokeThickness" Value="1.5" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="TextBlock.title">
+            <Setter Property="FontSize" Value="24" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="TextBlock.hint">
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="LineHeight" Value="20" />
+            <Setter Property="Foreground" Value="{DynamicResource ChatMutedBrush}" />
+        </Style>
+        <Style Selector="Border.row">
+            <Setter Property="BorderBrush" Value="{DynamicResource ChatBorderBrush}" />
+            <Setter Property="BorderThickness" Value="0,0,0,1" />
+            <Setter Property="Padding" Value="0,16" />
+        </Style>
+        <Style Selector="TextBox, ComboBox, Button, Expander">
+            <Setter Property="CornerRadius" Value="8" />
+        </Style>
+        <Style Selector="Expander">
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+        </Style>
+        <Style Selector="ToggleSwitch">
+            <Setter Property="OnContent" Value="" />
+            <Setter Property="OffContent" Value="" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+    </UserControl.Styles>
+
+    <Grid ColumnDefinitions="216,*" Background="{DynamicResource ChatCanvasBrush}">
+        <Border Background="{DynamicResource WorkspaceSidebarBrush}" Padding="12,14">
+            <Grid RowDefinitions="Auto,Auto,*,Auto">
+                <Button x:Name="BackButton" Classes="flat" Click="Back" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                        Padding="12,8" ToolTip.Tip="返回工作区 (Esc)">
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <Path Classes="icon" Data="M18 10 H2 M9 3 L2 10 L9 17" />
+                        <TextBlock Text="返回工作区" />
+                    </StackPanel>
+                </Button>
+                <TextBlock Grid.Row="1" Text="设置" Classes="hint" Margin="12,26,0,6" />
+                <ListBox x:Name="Sections" Grid.Row="2" Background="Transparent" BorderThickness="0" Padding="0"
+                         SelectedIndex="0" SelectionMode="AlwaysSelected" SelectionChanged="SectionChanged">
+                    <ListBoxItem x:Name="ConnectionSection">
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <Path Classes="icon" Data="M7 1 V7 M15 1 V7 M4 7 H18 V10 A7 7 0 0 1 4 10 Z M11 17 V22" />
+                            <TextBlock Text="模型连接" />
+                        </StackPanel>
+                    </ListBoxItem>
+                    <ListBoxItem x:Name="ToolsSection">
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <Path Classes="icon" Data="M10 1 L19 5 V10 Q19 16 10 21 Q1 16 1 10 V5 Z M6 10 L9 13 L14 8" />
+                            <TextBlock Text="工具与权限" />
+                        </StackPanel>
+                    </ListBoxItem>
+                    <ListBoxItem x:Name="PackagingSection">
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <Path Classes="icon" Data="M1 6 L10 1 L19 6 V16 L10 21 L1 16 Z M1 6 L10 11 L19 6 M10 11 V21 M6 3.5 L15 8.5" />
+                            <TextBlock Text="升级打包配置" />
+                        </StackPanel>
+                    </ListBoxItem>
+                    <ListBoxItem x:Name="PersonalizationSection">
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <Path Classes="icon" Data="M10 2 A4 4 0 1 1 10 10 A4 4 0 1 1 10 2 Z M2 20 V18 Q2 14 7 14 H13 Q18 14 18 18 V20" />
+                            <TextBlock Text="个性化设置" />
+                        </StackPanel>
+                    </ListBoxItem>
+                    <ListBoxItem x:Name="AdvancedSection">
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <Path Classes="icon" Data="M1 4 H6 M10 4 H20 M1 11 H13 M17 11 H20 M1 18 H4 M8 18 H20 M6 2 H10 V6 H6 Z M13 9 H17 V13 H13 Z M4 16 H8 V20 H4 Z" />
+                            <TextBlock Text="高级设置" />
+                        </StackPanel>
+                    </ListBoxItem>
+                </ListBox>
+                <TextBlock Grid.Row="3" x:Name="EditingProfile" Classes="hint" Margin="12,8" IsVisible="{Binding HasMultipleProfiles}"
+                           Text="{Binding SelectedProfile.Name, StringFormat='当前配置 · {0}'}" TextWrapping="NoWrap"
+                           TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding SelectedProfile.Name}" />
+            </Grid>
+        </Border>
+        <Grid Grid.Column="1" RowDefinitions="*,Auto">
+            <ScrollViewer x:Name="SettingsScroll" HorizontalScrollBarVisibility="Disabled">
+                <Grid Margin="36,32,36,24" MaxWidth="680" IsEnabled="{Binding CanEditSettings}">
+                    <StackPanel IsVisible="{Binding #ConnectionSection.IsSelected}">
+                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                            <TextBlock Classes="title" Text="模型连接" />
+                            <Button Grid.Column="2" x:Name="AddModelButton" Content="＋ 添加模型" Click="AddModel" IsEnabled="{Binding CanAddModel}"
+                                    ToolTip.Tip="保留当前连接，再添加一个模型" />
+                            <Button Grid.Column="1" x:Name="CancelAddModelButton" Content="取消新增" Click="CancelAddModel" IsVisible="{Binding IsAddingModel}" />
+                        </Grid>
+                        <TextBlock Classes="hint" Margin="0,8,0,8" IsVisible="{Binding !IsAddingModel}" Text="下方是新会话的默认模型。要保留当前配置，请先点击「添加模型」。" />
+                        <TextBlock Classes="hint" Margin="0,8,0,8" IsVisible="{Binding IsAddingModel}" Text="选择服务商后可修改模型名称。保存后，新会话将使用这个模型。" />
+                        <Border Classes="row">
+                            <Grid ColumnDefinitions="2*,3*" ColumnSpacing="16">
+                                <TextBlock Text="服务商" VerticalAlignment="Center" />
+                                <ComboBox Grid.Column="1" x:Name="ProviderPicker" ItemsSource="{x:Static h:ModelPreset.All}" HorizontalAlignment="Stretch"
+                                          PlaceholderText="选择服务商或手动填写" SelectionChanged="ProviderSelected" />
+                            </Grid>
+                        </Border>
+                        <Border Classes="row">
+                            <Grid ColumnDefinitions="2*,3*" ColumnSpacing="16">
+                                <StackPanel Spacing="3">
+                                    <TextBlock Text="API 地址" />
+                                    <TextBlock Classes="hint" Text="兼容 OpenAI 的基础地址" />
+                                </StackPanel>
+                                <TextBox Grid.Column="1" x:Name="EndpointInput" Text="{Binding Endpoint}" PlaceholderText="https://api.example.com/v1" VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
+                        <Border Classes="row">
+                            <Grid ColumnDefinitions="2*,3*" ColumnSpacing="16">
+                                <StackPanel Spacing="3">
+                                    <TextBlock Text="模型名称" />
+                                    <TextBlock Classes="hint" Text="模型或部署名称" />
+                                </StackPanel>
+                                <TextBox Grid.Column="1" x:Name="ModelInput" Text="{Binding Model}" PlaceholderText="服务商指定的模型名称" VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
+                        <Border Classes="row">
+                            <Grid ColumnDefinitions="2*,3*" ColumnSpacing="16">
+                                <StackPanel Spacing="3">
+                                    <TextBlock Text="密钥环境变量名" />
+                                    <TextBlock Classes="hint" Text="只填变量名，密钥保存在系统中。" />
+                                </StackPanel>
+                                <TextBox Grid.Column="1" x:Name="KeyNameInput" Text="{Binding KeyEnvironmentVariable}" PlaceholderText="例如 MY_AGENT_API_KEY" VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
+                        <Grid ColumnDefinitions="Auto,*" Margin="0,12,0,6" ColumnSpacing="12">
+                            <Button x:Name="TestModelButton" Click="TestConnection" Content="测试连接" />
+                            <TextBlock Grid.Column="1" Classes="hint" Text="仅发送一条简短测试消息，可能产生少量费用。" VerticalAlignment="Center" />
+                        </Grid>
+                        <StackPanel IsVisible="{Binding HasOtherModels}" Margin="0,18,0,0">
+                            <TextBlock Text="其他模型" FontWeight="SemiBold" />
+                            <ItemsControl x:Name="OtherModelList" ItemsSource="{Binding OtherModels}" IsEnabled="{Binding !IsAddingModel}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="h:ModelConnection">
+                                        <Border Classes="row" Padding="0,10">
+                                            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                                                <StackPanel Spacing="2">
+                                                    <TextBlock Text="{Binding Model}" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Classes="hint" Text="{Binding Detail}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Endpoint}" />
+                                                </StackPanel>
+                                                <Button Grid.Column="1" Classes="flat edit-model" Content="设为默认并编辑" VerticalAlignment="Center" Click="SelectModel" />
+                                                <Button Grid.Column="2" Classes="flat remove-model" Content="移除" Click="RemoveModel" VerticalAlignment="Center"
+                                                        ToolTip.Tip="保存后移除。关联的历史会话需重新添加相同连接才能恢复。" />
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                        <Expander x:Name="WorkspaceSection" Header="工作区目录" Margin="0,20,0,0">
+                            <StackPanel Spacing="8">
+                                <TextBlock Classes="hint" Text="使用绝对路径。开启文件、记忆或技能前，请确认这里是你要使用的项目目录。" />
+                                <TextBox x:Name="WorkspaceInput" Text="{Binding WorkspaceRoot}" />
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+
+                    <StackPanel IsVisible="{Binding #ToolsSection.IsSelected}">
+                        <TextBlock Classes="title" Text="工具与权限" />
+                        <TextBlock Classes="hint" Margin="0,8,0,14" Text="普通聊天无需开启工具。在对话输入框旁可选择本会话的授权方式，默认逐次询问。" />
+                        <Border Classes="row">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="18">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="跨平台打包" />
+                                    <TextBlock Classes="hint" Text="使用内置桌面发布工具和预设任务。桌面发布无需开启文件或终端。" />
+                                </StackPanel>
+                                <ToggleSwitch Grid.Column="1" x:Name="PackagingToggle" IsChecked="{Binding EnablePackaging}" AutomationProperties.Name="跨平台打包" />
+                            </Grid>
+                        </Border>
+                        <Border Classes="row">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="18">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="工作区文件" />
+                                    <TextBlock Classes="hint" Text="允许读写、删除和传输文件。读取内容会发送给模型，写入可能覆盖文件。" />
+                                    <Button x:Name="WorkspacePathButton" Classes="flat" IsVisible="{Binding EnableFiles}" Padding="0,2"
+                                            Click="ShowWorkspace" ToolTip.Tip="{Binding WorkspaceRoot}" AutomationProperties.Name="更改工作区目录">
+                                        <TextBlock Classes="hint" Text="{Binding WorkspaceRoot}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" TextDecorations="Underline" />
+                                    </Button>
+                                </StackPanel>
+                                <ToggleSwitch Grid.Column="1" x:Name="FilesToggle" IsChecked="{Binding EnableFiles}" AutomationProperties.Name="工作区文件" />
+                            </Grid>
+                        </Border>
+                        <Border Classes="row">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="18">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="终端命令" />
+                                    <TextBlock Classes="hint" Text="无沙箱，以本机用户权限执行。命令输出和错误信息会发送给模型。" />
+                                </StackPanel>
+                                <ToggleSwitch Grid.Column="1" x:Name="TerminalToggle" IsChecked="{Binding EnableTerminal}" AutomationProperties.Name="终端命令" />
+                            </Grid>
+                        </Border>
+                        <Border Classes="row">
+                            <StackPanel Spacing="12">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="18">
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="联网搜索" />
+                                        <TextBlock Classes="hint" Text="查询词会发送到指定的 SearXNG 服务。请勿授权含有敏感信息的查询。" />
+                                    </StackPanel>
+                                    <ToggleSwitch Grid.Column="1" x:Name="SearchToggle" IsChecked="{Binding EnableWebSearch}" AutomationProperties.Name="联网搜索" />
+                                </Grid>
+                                <StackPanel IsVisible="{Binding EnableWebSearch}" Spacing="6">
+                                    <TextBlock Text="搜索地址" />
+                                    <TextBox x:Name="SearchInput" Text="{Binding SearchEndpoint}" PlaceholderText="https://example.com/search" />
+                                    <TextBlock Classes="hint" Text="服务须支持 JSON，使用 HTTPS 或本机回环 HTTP。不会附带模型密钥或访问结果页面。" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <StackPanel IsVisible="{Binding #PackagingSection.IsSelected}">
+                        <TextBlock Classes="title" Text="升级打包配置" />
+                        <TextBlock Classes="hint" Margin="0,8,0,14" Text="桌面发布与手工打包共用以下设置。每个架构按顺序执行。" />
+                        <Button Classes="flat" IsVisible="{Binding !EnablePackaging}" Click="ShowTools" Content="前往工具与权限，开启跨平台打包 →" />
+                        <Border Classes="row">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="18">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="源码、输出目录和升级地址" />
+                                    <TextBlock Classes="hint" Text="设置 src 目录、本机输出位置、生产和测试环境的升级地址。" />
+                                </StackPanel>
+                                <Button Grid.Column="1" x:Name="PackagingPathsButton" Click="OpenPackagingPaths" Content="升级打包配置 ↗" VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
+                        <Border Classes="row">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="18">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="本次发布参数" />
+                                    <TextBlock Classes="hint" Text="选择架构、发布渠道、Native AOT 和签名。制作升级包时需选择升级类型并填写简介。" />
+                                </StackPanel>
+                                <Button Grid.Column="1" x:Name="ManualTasksButton" Click="OpenManualTasks" Content="手工跨平台任务 ↗" VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
+                        <TextBlock Classes="hint" Margin="0,16" Text="默认复用 OpenClaw 和 node_modules 缓存，缺失时自动下载。可在对话中要求重新下载。" />
+                        <Expander x:Name="TaskPaths" Header="其他任务路径" IsVisible="{Binding EnablePackaging}">
+                            <StackPanel Spacing="8">
+                                <TextBlock Classes="hint" Text="以下路径按 Agent 保存，使用内置桌面发布工具时可留空。" />
+                                <TextBlock Text="其他预设任务的脚本根目录" />
+                                <TextBox x:Name="ScriptsInput" Text="{Binding ScriptsDirectory}" />
+                                <TextBlock Text="MarketServer 仓库根目录（仅原生 Linux AOT）" />
+                                <TextBox Text="{Binding MarketServerRoot}" />
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+
+                    <StackPanel IsVisible="{Binding #PersonalizationSection.IsSelected}">
+                        <TextBlock Classes="title" Text="个性化设置" />
+                        <Grid ColumnDefinitions="*,Auto" Margin="0,24,0,8" MinHeight="30">
+                            <TextBlock Text="自定义指令" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <Button x:Name="ResetInstructionsButton" Grid.Column="1" Classes="flat" FontSize="13" Content="恢复默认"
+                                    Click="ResetInstructions" IsVisible="{Binding CustomInstructions, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
+                        </Grid>
+                        <TextBox x:Name="InstructionsInput" Text="{Binding CustomInstructions, Mode=TwoWay}" AcceptsReturn="True" TextWrapping="Wrap"
+                                 MinHeight="140" MaxHeight="320" Padding="12" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                 PlaceholderText="默认用你的语言回答，先说结论，保持简洁。" AutomationProperties.Name="自定义指令" />
+                        <TextBlock Classes="hint" Margin="0,8,0,0" Text="可以指定回复语言、语气或格式。留空使用默认设置。" />
+                    </StackPanel>
+
+                    <StackPanel IsVisible="{Binding #AdvancedSection.IsSelected}" Spacing="12">
+                        <TextBlock Classes="title" Text="高级设置" />
+                        <TextBlock Classes="hint" Margin="0,0,0,10" Text="日常聊天可沿用默认设置。" />
+                        <Expander x:Name="ProfileManagement" Header="多 Agent 管理">
+                            <StackPanel Spacing="8">
+                                <Grid x:Name="ProfileActions" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                                    <ComboBox x:Name="ProfilePicker" ItemsSource="{Binding Profiles}" SelectedItem="{Binding SelectedProfile}"
+                                              HorizontalAlignment="Stretch" AutomationProperties.Name="选择 Agent" />
+                                    <Button Grid.Column="1" x:Name="NewProfileButton" Content="新增" Click="NewProfile" ToolTip.Tip="立即创建并切换到新 Agent" />
+                                    <Button Grid.Column="2" x:Name="DeleteButton" Content="删除">
+                                        <Button.Flyout>
+                                            <Flyout>
+                                                <StackPanel Spacing="10">
+                                                    <TextBlock Text="{Binding ProfileName, StringFormat='确定删除 Agent「{0}」？'}" MaxWidth="300" TextWrapping="Wrap" />
+                                                    <Button x:Name="ConfirmDeleteButton" Content="确认删除" Click="DeleteProfile" HorizontalAlignment="Right" />
+                                                </StackPanel>
+                                            </Flyout>
+                                        </Button.Flyout>
+                                    </Button>
+                                </Grid>
+                                <TextBlock Classes="hint" IsVisible="{Binding !#ProfileActions.IsEnabled}" Text="切换、新增或删除 Agent 前，请先保存或放弃当前修改。" />
+                                <TextBlock Text="Agent 名称" />
+                                <TextBox x:Name="ProfileNameInput" Text="{Binding ProfileName}" />
+                            </StackPanel>
+                        </Expander>
+                        <Expander x:Name="MemorySection" Header="记忆与技能">
+                            <StackPanel Spacing="6">
+                                <TextBlock Classes="hint" Text="目录相对于工作区。手动访问需授权，自动加载独立开启。请确保目录内没有凭据或私密信息，自动脱敏可能遗漏。" />
+                                <CheckBox IsChecked="{Binding EnableMemory}" Content="手动读写记忆" />
+                                <CheckBox x:Name="AutoMemoryToggle" IsChecked="{Binding EnableAutoMemory}" Content="每轮自动将记忆目录中的文本发送给模型" />
+                                <StackPanel Spacing="6">
+                                    <StackPanel.IsVisible>
+                                        <MultiBinding Converter="{x:Static conv:BoolConverters.Or}">
+                                            <Binding Path="EnableMemory" />
+                                            <Binding Path="EnableAutoMemory" />
+                                        </MultiBinding>
+                                    </StackPanel.IsVisible>
+                                    <TextBlock Text="记忆目录" />
+                                    <TextBox x:Name="MemoryInput" Text="{Binding MemoryDirectory}" />
+                                </StackPanel>
+                                <CheckBox IsChecked="{Binding EnableSkills}" Content="手动读取技能和资源" />
+                                <CheckBox IsChecked="{Binding EnableAutoSkills}" Content="每轮自动发现技能并将元数据发送给模型" />
+                                <StackPanel Spacing="6">
+                                    <StackPanel.IsVisible>
+                                        <MultiBinding Converter="{x:Static conv:BoolConverters.Or}">
+                                            <Binding Path="EnableSkills" />
+                                            <Binding Path="EnableAutoSkills" />
+                                        </MultiBinding>
+                                    </StackPanel.IsVisible>
+                                    <TextBlock Text="技能目录" />
+                                    <TextBox x:Name="SkillsInput" Text="{Binding SkillsDirectory}" />
+                                    <TextBlock Classes="hint" Text="加载技能和资源仍需授权，技能不会执行脚本。" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Expander>
+                        <Expander x:Name="CompactionSection" Header="长对话与上下文压缩">
+                            <StackPanel Spacing="8">
+                                <CheckBox IsChecked="{Binding EnableCompaction}" Content="自动压缩长对话" />
+                                <Grid IsVisible="{Binding EnableCompaction}" ColumnDefinitions="*,*" ColumnSpacing="12">
+                                    <StackPanel Spacing="6">
+                                        <TextBlock Text="上下文上限（tokens）" />
+                                        <TextBox x:Name="ContextLimit" Text="{Binding ContextTokens}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Spacing="6">
+                                        <TextBlock Text="输出上限（tokens）" />
+                                        <TextBox x:Name="OutputLimit" Text="{Binding OutputTokens}" />
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
+                        </Expander>
+                        <Expander Header="后台研究与开发者选项">
+                            <StackPanel Spacing="6">
+                                <CheckBox IsChecked="{Binding EnableBackground}" Content="后台研究助手（仅推理，无外部工具）" />
+                                <CheckBox IsChecked="{Binding EnableTelemetry}" Content="OpenTelemetry 本地诊断（默认不导出）" />
+                            </StackPanel>
+                        </Expander>
+                        <Expander Header="权限说明与本地存储">
+                            <StackPanel Spacing="12">
+                                <SelectableTextBlock Text="{Binding CacheInfo}" TextWrapping="Wrap" />
+                                <TextBlock Classes="hint" Text="{Binding CapabilityCatalog}" />
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+                </Grid>
+            </ScrollViewer>
+            <Border Grid.Row="1" BorderBrush="{DynamicResource ChatBorderBrush}" BorderThickness="0,1,0,0" Padding="36,14">
+                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10" MaxWidth="680">
+                    <StackPanel VerticalAlignment="Center" Spacing="4">
+                        <TextBlock Classes="hint" Text="更改对新会话生效。恢复历史会话需使用原配置。"
+                                   IsVisible="{Binding !#Feedback.IsVisible}" />
+                        <TextBlock x:Name="Feedback" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis"
+                                   ToolTip.Tip="{Binding #Feedback.Text}" IsVisible="{Binding #Feedback.Text, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
+                    </StackPanel>
+                    <Button Grid.Column="1" x:Name="DiscardButton" Classes="flat" Content="放弃更改" Click="Discard" IsVisible="False" VerticalAlignment="Center" />
+                    <Button Grid.Column="2" x:Name="SaveSettingsButton" Content="保存并返回" Click="Save" IsEnabled="{Binding CanEditSettings}"
+                            VerticalAlignment="Center" Padding="18,9" Background="{DynamicResource ActionBrush}" Foreground="{DynamicResource OnActionBrush}" />
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

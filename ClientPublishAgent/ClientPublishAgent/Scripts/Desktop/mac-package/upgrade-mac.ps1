@@ -42,6 +42,89 @@ function Read-SemanticVersion {
 	} while ($true)
 }
 
+# 旧版升级器会用已安装应用的签名要求校验新应用，仅检查公证结果不能证明两版可互相覆盖。
+function Assert-MacProductionUpgrade {
+	param([string]$Image, [string]$BaselineImage, [string]$From, [string]$To, [string]$Runtime, [string]$Bundle)
+	$PSNativeCommandUseErrorActionPreference = $false
+	$architecture = if ($Runtime -eq 'osx-arm64') { 'arm64' } else { 'x86_64' }
+	$mounts = [Collections.Generic.List[string]]::new()
+	$work = [IO.Directory]::CreateTempSubdirectory('warrenq-verify-').FullName
+	function Read-MountedMacApplication([string]$Dmg, [string]$Label) {
+		$mount = [IO.Directory]::CreateDirectory((Join-Path $work $Label)).FullName
+		& hdiutil attach -readonly -nobrowse -noautoopen -mountpoint $mount $Dmg | Out-Host
+		if ($LASTEXITCODE -ne 0) { throw "无法挂载待校验映像：$Dmg" }
+		$mounts.Add($mount)
+		$apps = @(Get-ChildItem -LiteralPath $mount -Directory -Filter '*.app')
+		if ($apps.Count -ne 1 -or $apps[0].LinkTarget) { throw "映像中没有唯一的应用：$Dmg" }
+		return $apps[0].FullName
+	}
+	function Read-MacUpgradeManifest([string]$App) {
+		return [IO.File]::ReadAllText((Join-Path $App 'Contents/MacOS/generalupdate.manifest.json')) | ConvertFrom-Json
+	}
+	try {
+		$newApp = Read-MountedMacApplication $Image 'target'
+		$install = Join-Path $newApp 'Contents/MacOS'
+		$manifest = Read-MacUpgradeManifest $newApp
+		Assert-DesktopReleaseChannel $install
+		if ($manifest.clientVersion -cne $To -or $manifest.mainAppName -cne 'WarrenqF1.Desktop' -or
+			$manifest.updateAppName -cne 'WarrenqF1.Updater' -or $manifest.updatePath -cnotin 'update/', 'update') {
+			throw '正式版 DMG 内的版本、主程序或升级器路径不符。'
+		}
+		$settings = [IO.File]::ReadAllText((Join-Path $install 'update-settings.json')) | ConvertFrom-Json
+		if ($settings.Enabled -isnot [bool] -or !$settings.Enabled -or $settings.AutoInstall -isnot [bool] -or
+			!$settings.AutoInstall -or !$settings.AppSecretKey) { throw '正式版 DMG 中自动升级配置无效或已禁用。' }
+		foreach ($name in 'WarrenqF1.Desktop','update/WarrenqF1.Updater') {
+			$file = Get-Item -LiteralPath (Join-Path $install $name) -Force -ErrorAction Stop
+			if ($file.LinkTarget -or !([IO.File]::GetUnixFileMode($file.FullName) -band [IO.UnixFileMode]::UserExecute)) { throw "程序不可执行：$name" }
+			$arches = & lipo -archs $file.FullName
+			if ($LASTEXITCODE -ne 0 -or ($arches -split '\s+') -cnotcontains $architecture) { throw "程序不支持目标架构 $architecture：$name" }
+		}
+		& codesign --verify --deep --strict $newApp
+		if ($LASTEXITCODE -ne 0) { throw '正式版应用内嵌签名校验失败。' }
+		& codesign --verify --strict -R "=anchor apple generic and identifier `"$Bundle`"" $newApp
+		if ($LASTEXITCODE -ne 0) { throw '正式版应用签名或 Bundle ID 校验失败。' }
+		$oldApp = $null
+		if ($BaselineImage) {
+			$oldApp = Read-MountedMacApplication $BaselineImage 'baseline'
+		} else {
+			$installed = '/Applications/Warrenq F1.app'
+			if ([IO.File]::Exists((Join-Path $installed 'Contents/MacOS/generalupdate.manifest.json')) -and
+				(Read-MacUpgradeManifest $installed).clientVersion -ceq $From) { $oldApp = $installed }
+		}
+		if (!$oldApp) {
+			Write-Warning "未找到正式版 $From 的原始应用，本次无法核对原签名。发布前请用原版实测，或将 MAC_DELTA_BASE_DMG 指向原安装 DMG 后再打包。"
+			return
+		}
+		if ((Read-MacUpgradeManifest $oldApp).clientVersion -cne $From) { throw "原版 DMG 版本与 $From 不符。" }
+		$display = & codesign -d --verbose=4 -r- $oldApp 2>&1
+		$code = $display -join [Environment]::NewLine
+		$team = [regex]::Match($code, '(?m)^TeamIdentifier=([A-Za-z0-9]{10})\r?$').Groups[1].Value
+		$requirement = [regex]::Match($code, '(?m)^designated => (.+)$').Groups[1].Value.Trim()
+		if ($LASTEXITCODE -ne 0 -or !$team -or !$requirement) { throw '无法读取旧正式版的签名要求。' }
+		$developer = "anchor apple generic and certificate leaf[subject.OU] = `"$team`" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+		& codesign --verify --strict -R "=$developer" $Image
+		if ($LASTEXITCODE -ne 0) { throw '新 DMG 与旧正式版的 Developer ID 团队不一致。' }
+		& codesign --verify --strict -R "=$requirement" $newApp
+		if ($LASTEXITCODE -ne 0) { throw '新应用不符合已发正式版的签名要求，旧客户端会拒绝升级。' }
+		Write-Host "已核对正式版 $Runtime $From 到 $To 的升级签名。"
+	}
+	finally {
+		foreach ($mount in $mounts) {
+			for ($i = 0; $i -lt 3; $i++) {
+				& hdiutil detach $mount | Out-Host
+				if ($LASTEXITCODE -eq 0) { break }
+				if ($i -lt 2) { Start-Sleep -Milliseconds 500 }
+			}
+			if ($LASTEXITCODE -ne 0) { Write-Warning "请手动卸载映像：$mount" }
+		}
+		# 只删除空目录，绝不递归删除挂载点。
+		foreach ($dir in @((Join-Path $work 'baseline'), (Join-Path $work 'target'), $work)) {
+			try { if ([IO.Directory]::Exists($dir)) { [IO.Directory]::Delete($dir) } }
+			catch [IO.IOException] { Write-Warning "暂未清理校验目录：$dir" }
+		}
+	}
+}
+
 function Resolve-MacDeltaBaseline {
 	param([string]$PatchDirectory, [string]$Version, [string]$InstallerPath)
 
@@ -69,6 +152,9 @@ if (-not [version]::TryParse($CurrentVersion, [ref]$currentVersionValue) -or -no
 }
 if ($nextVersionValue -lt $currentVersionValue) { throw "下一版本号不能小于当前版本号。" }
 $shouldGenerateUpgradePackage = $nextVersionValue -gt $currentVersionValue
+if (!$Beta -and $shouldGenerateUpgradePackage -and $CurrentVersion -ceq '1.0.0' -and !(Get-DesktopUpgradeMetadata).IsMandatory) {
+	throw '正式 Mac 从已发的 1.0.0 首次升级时，请选择强制升级。'
+}
 if (-not $shouldGenerateUpgradePackage -and -not $InstallerOutputDirectory) { throw '生成 macOS 升级包时，目标版本必须高于当前版本。' }
 
 $scriptsDirectory = Split-Path -Parent $PSScriptRoot
@@ -131,9 +217,12 @@ try {
 				PubTime = [DateTimeOffset]::UtcNow.ToString('O')
 			}
 			$deltaTool = Resolve-MacBinaryDeltaTool
+			$installerDmg = Join-Path $RootDirectory "output/$dmgPrefix-$CurrentVersion-$RuntimeIdentifier.dmg"
+			$baselineDmg = Resolve-MacDeltaBaseline $patchOutputDirectory $CurrentVersion $installerDmg
+			if (!$Beta) {
+				Assert-MacProductionUpgrade -Image $dmgFile -BaselineImage $baselineDmg -From $CurrentVersion -To $NextVersion -Runtime $RuntimeIdentifier -Bundle $BundleIdentifier
+			}
 			if ($deltaTool) {
-				$installerDmg = Join-Path $RootDirectory "output/$dmgPrefix-$CurrentVersion-$RuntimeIdentifier.dmg"
-				$baselineDmg = Resolve-MacDeltaBaseline $patchOutputDirectory $CurrentVersion $installerDmg
 				if ($baselineDmg) {
 					Write-Host "macOS 差分基准 DMG：$baselineDmg"
 					$deltaWork = Join-Path $patchOutputDirectory (".mac-delta-" + [guid]::NewGuid().ToString("N"))

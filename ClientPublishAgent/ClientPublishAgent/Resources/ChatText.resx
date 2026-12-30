@@ -21,8 +21,9 @@
   <data name="ToolDetails" xml:space="preserve"><value>查看参数与影响</value></data>
   <data name="SessionWarning" xml:space="preserve"><value>会话授权覆盖所有已启用工具：文件传输/覆盖/删除、非沙箱终端、发布和联网可能自动执行。取消、断开或重置后失效；历史不会恢复授权。</value></data>
   <data name="Revoke" xml:space="preserve"><value>撤销</value></data>
-  <data name="DefaultApproval" xml:space="preserve"><value>逐次授权</value></data>
-  <data name="SessionApproval" xml:space="preserve"><value>本会话自动授权</value></data>
+  <data name="DefaultApproval" xml:space="preserve"><value>请求批准</value></data>
+  <data name="AssistedApproval" xml:space="preserve"><value>帮我批准</value></data>
+  <data name="SessionApproval" xml:space="preserve"><value>完全访问权限</value></data>
   <data name="Thinking" xml:space="preserve"><value>思考中…</value></data>
   <data name="EmptyTitle" xml:space="preserve"><value>今天需要完成什么？</value></data>
   <data name="EmptyHint" xml:space="preserve"><value>设置模型后即可发送消息</value></data>

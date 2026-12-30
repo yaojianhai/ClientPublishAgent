@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.ClientModel;
-using System.ClientModel.Primitives;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
@@ -21,13 +19,12 @@ using System.Threading.Tasks;
 using ClientPublishAgent.Services;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
-using OpenAI;
-using ChatClient = OpenAI.Chat.ChatClient;
 
 namespace ClientPublishAgent.Services.Harness;
 
 public sealed record HarnessSettings(string Endpoint, string Model, string ApiKeyEnvironmentVariable, string ScriptsDirectory, AgentProfile? Profile = null);
 public enum HarnessState { Uninitialized, Ready, Running, AwaitingApproval, Cancelled, Failed, Disposed }
+public enum ToolApprovalMode { Ask, Assisted, Full }
 public sealed record HarnessApproval(Guid Id, string Task, string CurrentVersion, string NextVersion, string? OssHost, string PublishRootDirectory, string Details = "")
 {
     public string Preview { get; init; } = "";
@@ -87,7 +84,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
     private bool _disposed;
     private Exception? _outputError;
     private Task _backgroundRelease = Task.CompletedTask;
-    private bool _approveForSession;
+    private ToolApprovalMode _approvalMode;
 
     private static JsonSerializerOptions CreateSessionSerializerOptions()
     {
@@ -117,7 +114,8 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
     }
 
     public HarnessState State { get { lock (_sync) return _state; } }
-    public bool ApproveForSession { get { lock (_sync) return _approveForSession; } }
+    public ToolApprovalMode ApprovalMode { get { lock (_sync) return _approvalMode; } }
+    public bool ApproveForSession => ApprovalMode == ToolApprovalMode.Full;
     /// <summary>Reports when an approved task can receive local standard input.</summary>
     public event Action<bool> ScriptInputAvailabilityChanged
     {
@@ -167,13 +165,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
         if (settings.Profile is null && (string.IsNullOrWhiteSpace(settings.ScriptsDirectory) || !Path.IsPathFullyQualified(settings.ScriptsDirectory)))
             throw new ArgumentException("ScriptsDirectory must be an absolute path.", nameof(settings));
         var variableName = settings.ApiKeyEnvironmentVariable.Trim();
-        var key = Environment.GetEnvironmentVariable(variableName);
-        if (string.IsNullOrWhiteSpace(key) && OperatingSystem.IsWindows())
-        {
-            key = Environment.GetEnvironmentVariable(variableName, EnvironmentVariableTarget.User);
-            if (string.IsNullOrWhiteSpace(key))
-                key = Environment.GetEnvironmentVariable(variableName, EnvironmentVariableTarget.Machine);
-        }
+        var key = PlatformStore.ReadKey(variableName);
 
         if (string.IsNullOrWhiteSpace(key))
             throw new InvalidOperationException("未找到指定的密钥环境变量或其值为空。请检查变量名及用户或系统环境变量设置。");
@@ -201,9 +193,8 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
             }
         }
         _output = scriptOutput;
-        _http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false, ActivityHeadersPropagator = null });
-        var options = new OpenAIClientOptions { Endpoint = endpoint, Transport = new HttpClientPipelineTransport(_http) };
-        _client = new ChatClient(settings.Model, new ApiKeyCredential(key), options).AsIChatClient();
+        _http = ModelConnection.CreateHttpClient();
+        _client = ModelConnection.CreateClient(endpoint, settings.Model, key, _http).AsIChatClient();
         var function = AIFunctionFactory.Create(RunTaskAsync, "run_packaging_task", "Run one predefined Windows packaging task, only after explicit user approval.");
         var tools = new List<AITool>();
         if (settings.Profile is null) tools.Add(new ApprovalRequiredAIFunction(function));
@@ -270,6 +261,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
             ChatOptions = new ChatOptions
             {
                 Instructions = _instructions,
+                RawRepresentationFactory = ModelConnection.ToolOptionsFor(endpoint),
                 Tools = tools
             }
 
@@ -368,7 +360,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
             ThrowIfDisposed();
             await StopBackgroundAsync().ConfigureAwait(false);
             _session = null;
-            lock (_sync) { _pending.Clear(); _grants.Clear(); _genericPending.Clear(); _genericGrants.Clear(); _approveForSession = false; _lastPackagingFailure = null; _state = HarnessState.Uninitialized; }
+            lock (_sync) { _pending.Clear(); _grants.Clear(); _genericPending.Clear(); _genericGrants.Clear(); _approvalMode = ToolApprovalMode.Ask; _lastPackagingFailure = null; _state = HarnessState.Uninitialized; }
             _session = await _agent.CreateSessionAsync(cancellationToken).ConfigureAwait(false);
             SetState(HarnessState.Ready);
         }
@@ -389,14 +381,19 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
     public Task<HarnessResult> ApproveSessionAsync(Guid approvalId, Action<string>? onText = null, CancellationToken cancellationToken = default, Action? discardPreview = null) =>
         DecideCoreAsync(approvalId, true, true, onText, cancellationToken, discardPreview);
 
-    /// <summary>Revokes automatic tool approval for the current live session.</summary>
-    public void RevokeSessionApproval()
+    public void RevokeSessionApproval() => SetApprovalMode(ToolApprovalMode.Ask);
+
+    /// <summary>Applies only to future requests in this live conversation. Pending cards retain their decisions.</summary>
+    public void SetApprovalMode(ToolApprovalMode mode)
     {
+        if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
         lock (_sync)
         {
             ThrowIfDisposed();
-            if (_state == HarnessState.Running) throw new InvalidOperationException("Cannot revoke approval while an operation is running; cancel it first.");
-            _approveForSession = false;
+            if (_state == HarnessState.Running) throw new InvalidOperationException("任务运行期间无法切换授权方式。");
+            if (mode != ToolApprovalMode.Ask && _state is not (HarnessState.Ready or HarnessState.AwaitingApproval or HarnessState.Cancelled))
+                throw new InvalidOperationException("请先打开可用的会话。");
+            _approvalMode = mode;
         }
     }
 
@@ -431,7 +428,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
                 }
                 if (approveSession)
                 {
-                    _approveForSession = true;
+                    _approvalMode = ToolApprovalMode.Full;
                     foreach (var item in _pending.Where(p => !p.Decision.HasValue)) item.Decision = true;
                     foreach (var item in _genericPending.Where(p => !p.Decision.HasValue)) item.Decision = true;
                 }
@@ -458,7 +455,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
     {
         lock (_sync)
         {
-            _approveForSession = false;
+            _approvalMode = ToolApprovalMode.Ask;
             if (_active is not null) _active.Cancel();
             else if (_state == HarnessState.AwaitingApproval)
             {
@@ -558,7 +555,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
                 {
                     discardPreview?.Invoke();
                     if (!HasExecutionTools)
-                        replyNotice = "当前配置未启用执行工具。请在 Agent 能力配置中启用需要的工具。";
+                        replyNotice = "当前配置未启用执行工具。请在「设置 → 工具与权限」中启用需要的工具。";
                     else if (!retriedAction)
                     {
                         retriedAction = true;
@@ -621,7 +618,13 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
                     var snapshot = await SnapshotAsync(args, cts.Token).ConfigureAwait(false);
                     pending.Add(new Pending(request, args, snapshot, new HarnessApproval(Guid.NewGuid(), args.Task, args.Current, args.Next, args.Host, snapshot.Root, snapshot.Upgrade.Summary + "\n" + UploadNotice)));
                 }
-                if (ApproveForSession)
+                // Only an entirely read-only workspace batch is eligible for assisted approval.
+                // Mixed batches and unknown tools must go through the ordinary approval cards.
+                var mode = ApprovalMode;
+                var eligible = mode == ToolApprovalMode.Full ||
+                    (mode == ToolApprovalMode.Assisted && _settings.Profile?.Files == true && pending.Count == 0 &&
+                     genericPending.All(p => p.Name is "read_workspace_file" or "file_access_read" or "file_access_list"));
+                if (eligible)
                     foreach (var native in genericPending.Where(p => p.Name.StartsWith("file_access_", StringComparison.Ordinal)))
                         if (await GenericSnapshotAsync(native.Name, native.Arguments, cts.Token).ConfigureAwait(false) != native.Snapshot)
                             throw new InvalidOperationException("Workspace file changed before automatic approval. Request a new approval.");
@@ -636,14 +639,15 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
                     var requestedToolCount = pending.Count + genericPending.Count;
                     var terminalCommands = genericPending.Where(p => p.Name == "run_terminal")
                         .Select(p => TerminalCommandFingerprint(p.Arguments)).ToArray();
-                    repeatedTerminalRequest = _approveForSession && terminalCommands.Length > 0 &&
+                    var automatic = eligible && _approvalMode == mode && requestedToolCount > 0;
+                    repeatedTerminalRequest = automatic && terminalCommands.Length > 0 &&
                         (_matchingTerminalResults >= 2 || terminalCommands.Any(_terminalCommandsThisTurn.Contains) ||
                          terminalCommands.Distinct(StringComparer.Ordinal).Count() != terminalCommands.Length);
-                    var canAutoApprove = _approveForSession && requestedToolCount > 0 &&
+                    var canAutoApprove = automatic &&
                         !repeatedTerminalRequest && automaticallyApprovedToolCalls + requestedToolCount <= MaxAutomaticToolCallsPerTurn;
-                    automaticApprovalLimitReached = _approveForSession && requestedToolCount > 0 &&
+                    automaticApprovalLimitReached = automatic &&
                         automaticallyApprovedToolCalls + requestedToolCount > MaxAutomaticToolCallsPerTurn;
-                    if (automaticApprovalLimitReached || repeatedTerminalRequest) _approveForSession = false;
+                    if (automaticApprovalLimitReached || repeatedTerminalRequest) _approvalMode = ToolApprovalMode.Ask;
                     if (canAutoApprove)
                     {
                         automaticallyApprovedToolCalls += requestedToolCount;
@@ -682,8 +686,8 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
                 }
             }
         }
-        catch (OperationCanceledException) { lock (_sync) { _grants.Clear(); _pending.Clear(); _genericPending.Clear(); _genericGrants.Clear(); _approveForSession = false; _state = HarnessState.Cancelled; } throw; }
-        catch { lock (_sync) { _grants.Clear(); _pending.Clear(); _genericPending.Clear(); _genericGrants.Clear(); _approveForSession = false; _state = HarnessState.Failed; } throw; }
+        catch (OperationCanceledException) { lock (_sync) { _grants.Clear(); _pending.Clear(); _genericPending.Clear(); _genericGrants.Clear(); _approvalMode = ToolApprovalMode.Ask; _state = HarnessState.Cancelled; } throw; }
+        catch { lock (_sync) { _grants.Clear(); _pending.Clear(); _genericPending.Clear(); _genericGrants.Clear(); _approvalMode = ToolApprovalMode.Ask; _state = HarnessState.Failed; } throw; }
         finally { lock (_sync) _active = null; }
     }
 
@@ -1396,7 +1400,7 @@ public sealed class HarnessWorkspace : IDisposable, IAsyncDisposable
                 if (_disposed) return;
                 if (HasBackgroundWork || !_backgroundRelease.IsCompleted)
                     throw new InvalidOperationException("Stop and await background agents before disposing.");
-                _disposed = true; _pending.Clear(); _grants.Clear(); _genericPending.Clear(); _genericGrants.Clear(); _approveForSession = false; _state = HarnessState.Disposed;
+                _disposed = true; _pending.Clear(); _grants.Clear(); _genericPending.Clear(); _genericGrants.Clear(); _approvalMode = ToolApprovalMode.Ask; _state = HarnessState.Disposed;
             }
             _skillsProvider?.Dispose(); _search.Dispose();
             _client.Dispose(); _http.Dispose();

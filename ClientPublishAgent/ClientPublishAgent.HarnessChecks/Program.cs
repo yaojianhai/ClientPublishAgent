@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
@@ -208,6 +208,7 @@ try
 finally
 {
     Environment.SetEnvironmentVariable(keyName, null);
+    Environment.SetEnvironmentVariable(keyName + "_SECOND", null);
     Directory.Delete(root, true);
 }
 
@@ -364,9 +365,11 @@ finally
             try
             {
                 AppBuilder.Configure<Application>().UsePlatformDetect().SetupWithoutStarting();
+                Application.Current!.Styles.Add(new FluentTheme());
                 var manual = new MainViewModel(new MacSigningSettingsStore(Path.Combine(root, "signing.json")));
-                var window = new MainWindow { DataContext = manual };
-                var agent = (AgentWorkspaceViewModel)window.FindControl<AgentView>("AgentWorkspace")!.DataContext!;
+                var window = new MainWindow { DataContext = manual, ShowInTaskbar = false };
+                var workspace = window.FindControl<AgentView>("AgentWorkspace")!;
+                var agent = (AgentWorkspaceViewModel)workspace.DataContext!;
                 var provider = agent.DesktopPackagingOptionsProvider ?? throw new InvalidOperationException("Manual settings provider missing.");
                 manual.SelectedArchitecture = "arm64";
                 manual.PublishAot = false;
@@ -380,6 +383,38 @@ finally
                 manual.PublishAot = true;
                 manual.SelectedArchitecture = "x64";
                 Check(provider().PublishAot && provider().Architecture == "x64", "agent observes later manual setting changes");
+                var store = new PlatformStore(Path.Combine(root, "packaging-ui-cache"));
+                var isolated = new AgentWorkspaceViewModel(store);
+                workspace.DataContext = isolated;
+                window.Show();
+                window.UpdateLayout();
+                var tabs = window.FindControl<TabControl>("MainTabs")!;
+                var settings = workspace.FindControl<AgentSettingsView>("SettingsView")!;
+                Check(isolated.NeedsSetup && !isolated.IsConnected, "first launch needs only a model connection");
+                workspace.FindControl<Button>("SetupModelButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                window.UpdateLayout();
+                Check(settings.IsEffectivelyVisible && settings.FindControl<TextBox>("EndpointInput")!.IsEffectivelyVisible,
+                    "first-run shortcut opens the model connection form");
+                settings.FindControl<Button>("BackButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                workspace.FindControl<Button>("SettingsButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                settings.FindControl<ListBox>("Sections")!.SelectedItem = settings.FindControl<ListBoxItem>("ToolsSection");
+                settings.FindControl<ToggleSwitch>("PackagingToggle")!.SetCurrentValue(ToggleSwitch.IsCheckedProperty, true);
+                settings.FindControl<ListBox>("Sections")!.SelectedIndex = 2;
+                window.UpdateLayout();
+                foreach (var (link, target) in new[] { ("PackagingPathsButton", typeof(PackagingPathsView)), ("ManualTasksButton", typeof(MainView)) })
+                {
+                    settings.FindControl<Button>(link)!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Check(tabs.SelectedItem is TabItem selected && selected.Content?.GetType() == target,
+                        link + " opens the existing shared tab");
+                    tabs.SelectedIndex = 0;
+                    window.UpdateLayout();
+                    Check(settings.IsEffectivelyVisible && isolated.EnablePackaging && !isolated.EnableTerminal && !isolated.EnableFiles,
+                        "returning from shared tabs preserves edits without granting unrelated tools");
+                }
+                settings.FindControl<Button>("SaveSettingsButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(store.LoadProfiles().Single() is { Packaging: true, Terminal: false, Files: false, ScriptsDirectory: "", MarketServerRoot: "" },
+                    "desktop packaging can be saved on its own without preset task paths");
+                window.Close();
                 completion.TrySetResult();
             }
             catch (Exception ex) { completion.TrySetException(ex); }
@@ -1755,6 +1790,140 @@ finally
         Console.WriteLine("Script interaction UI checks passed.");
     }
 
+    static async Task CheckModelMenuAsync(AgentView view, AgentWorkspaceViewModel ui, AgentProfile profile,
+        PlatformStore store, string keyName, Func<Task> layoutAsync, CancellationToken ct)
+    {
+        var settings = view.FindControl<AgentSettingsView>("SettingsView")!;
+        var sidebarSettings = view.FindControl<Button>("SettingsButton")!;
+        static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        T Field<T>(string name) where T : Control => settings.FindControl<T>(name)
+            ?? throw new InvalidOperationException("Missing settings control: " + name);
+        var modelButton = view.FindControl<Button>("ModelSettingsButton")!;
+        async Task<Button[]> OpenModelMenuAsync()
+        {
+            modelButton.Focus();
+            modelButton.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+            await layoutAsync();
+            Check(modelButton.Flyout!.IsOpen && !settings.IsVisible, "composer model switcher is an in-place popup");
+            return view.FindControl<ItemsControl>("ModelChoices")!.GetVisualDescendants().OfType<Button>()
+                .Where(b => b.Classes.Contains("choose-model")).ToArray();
+        }
+        Check((await OpenModelMenuAsync()).Length == 1, "legacy profiles surface their single model");
+        Click(view.FindControl<Button>("ManageModelsButton")!);
+        await layoutAsync();
+        Click(Field<Button>("AddModelButton"));
+        var provider = Field<ComboBox>("ProviderPicker");
+        Check(ui.IsAddingModel && ui.OtherModels.Single().Model == "updated-before-first-send" &&
+            ui.Endpoint == "" && ui.KeyEnvironmentVariable == "", "adding a connection never carries another provider's credentials");
+        foreach (var preset in ModelPreset.All.Where(p => p.Endpoint.Length != 0))
+        {
+            provider.SetCurrentValue(ComboBox.SelectedItemProperty, preset);
+            Check(ui.Endpoint == preset.Endpoint && ui.Model == preset.Model && ui.KeyEnvironmentVariable == preset.KeyEnvironmentVariable,
+                "provider preset supplies editable connection defaults: " + preset.Name);
+            new ModelConnection(preset.Endpoint, preset.Model, preset.KeyEnvironmentVariable).Validate();
+        }
+        Click(Field<Button>("CancelAddModelButton"));
+        Check(!ui.IsAddingModel && !ui.HasOtherModels && ui.Model == "updated-before-first-send", "cancel restores the prior model");
+        Click(Field<Button>("AddModelButton"));
+        Field<TextBox>("EndpointInput").SetCurrentValue(TextBox.TextProperty, profile.Endpoint);
+        Field<TextBox>("ModelInput").SetCurrentValue(TextBox.TextProperty, ui.OtherModels.Single().Model);
+        Field<TextBox>("KeyNameInput").SetCurrentValue(TextBox.TextProperty, profile.KeyEnvironmentVariable);
+        Click(Field<Button>("SaveSettingsButton"));
+        Check(settings.IsVisible && !store.OtherModelsFor(profile.Id).Any(), "duplicate models cannot replace the saved connection list");
+        await using var secondModel = new FakeModel { ExpectedApiKey = "second-test-key" };
+        Field<TextBox>("EndpointInput").SetCurrentValue(TextBox.TextProperty, secondModel.Endpoint);
+        Field<TextBox>("ModelInput").SetCurrentValue(TextBox.TextProperty, "post-interaction-model");
+        Field<TextBox>("KeyNameInput").SetCurrentValue(TextBox.TextProperty, keyName + "_SECOND");
+        Click(Field<Button>("TestModelButton"));
+        Check(Field<TextBlock>("Feedback").Text!.Contains("未找到环境变量") && secondModel.Requests.Count == 0,
+            "a missing second key never falls back to the first model credential");
+        Environment.SetEnvironmentVariable(keyName + "_SECOND", "second-test-key");
+        secondModel.EnqueueText("OK");
+        Click(Field<Button>("TestModelButton"));
+        while (!Field<Button>("TestModelButton").IsEnabled) await Task.Delay(20, ct);
+        using (var probe = JsonDocument.Parse(secondModel.Requests.Single()))
+        {
+            Check(Field<TextBlock>("Feedback").Text!.Contains("连接成功") &&
+                probe.RootElement.GetProperty("model").GetString() == "post-interaction-model" &&
+                probe.RootElement.GetProperty("messages").GetArrayLength() == 1 &&
+                !probe.RootElement.TryGetProperty("tools", out _) && !secondModel.Requests.Single().Contains("hello chat"),
+                "connection probe reaches the selected service without chat content or tools");
+        }
+        Click(Field<Button>("SaveSettingsButton"));
+        await layoutAsync();
+        Check(!settings.IsVisible && store.LoadProfiles().Single().Model == "post-interaction-model" &&
+            ui.ChatItems.Count == 2, "model shortcut saves the edited profile without replacing the current conversation");
+        Check(ui.ActiveModel == "updated-before-first-send", "composer shows the active model until a new session opens");
+
+        Check(ui.CanEditSettings && ui.Status.Contains("新会话将使用最新设置"),
+            "saved profile changes remain available and clearly apply to new sessions");
+        Check(view.FindControl<Button>("NewConversationButton")!.IsEnabled,
+            "new-conversation button is enabled after the first interaction");
+        await ui.NewConversationCommand.ExecuteAsync(null);
+        Check(ui.IsConnected && ui.ChatItems.Count == 0 && ui.Sessions.Count == 1 && ui.CanSend &&
+            !ui.CanStartNewConversation,
+            "new conversation preserves prior history and opens a blank unsaved workspace");
+        var reopened = new AgentWorkspaceViewModel(new PlatformStore(store.Root));
+        Check(reopened.Model == "post-interaction-model" && reopened.OtherModels.Single().Model == "updated-before-first-send" &&
+            reopened.EnableFiles && reopened.EnableTerminal, "the default and alternatives survive restart with the same tool profile");
+        var firstSession = ui.Sessions.Single();
+        await ui.SwitchToSessionAsync(firstSession);
+        Check(ui.ActiveModel == "updated-before-first-send" && ui.Model == "post-interaction-model" && ui.ChatItems.Count == 2,
+            "a saved alternative resumes its own history without rewriting the default");
+        var switchOptions = await OpenModelMenuAsync();
+        Check(switchOptions.Length == 2 && switchOptions.Count(b => b.DataContext is ModelChoice { IsCurrent: true }) == 1,
+            "multi-model popup marks the actual live model");
+        Click(switchOptions.Single(b => b.DataContext is ModelChoice { IsCurrent: false }));
+        while (ui.IsBusy) await Task.Delay(20, ct);
+        await layoutAsync();
+        Check(ui.ActiveModel == "post-interaction-model" && ui.IsChatEmpty && !modelButton.Flyout!.IsOpen,
+            "switching away from an active chat starts a clean conversation");
+        secondModel.EnqueueText("isolated response");
+        ui.Input = "question for service two";
+        await ui.SendCommand.ExecuteAsync(null);
+        Check(secondModel.Requests.Count == 2 && secondModel.CorrectAuthorization &&
+            !File.ReadAllText(Path.Combine(store.Root, "profiles.json")).Contains("second-test-key") &&
+            !secondModel.Requests.Last().Contains("hello chat") &&
+            ui.ChatItems.Last().Text == "isolated response", "only the new prompt reaches the second provider");
+        secondModel.AssertHealthy();
+        await ui.SwitchModelAsync(ui.OtherModels.Single());
+        Check(ui.ActiveModel == "updated-before-first-send" && ui.IsChatEmpty && ui.AsksForApproval,
+            "model picker can make a saved alternative the default without granting tools");
+        var updatedBinding = ui.Profiles.Single().Binding;
+        Button OtherModelButton(string style) => Field<ItemsControl>("OtherModelList")
+            .GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains(style));
+        Click(sidebarSettings);
+        await layoutAsync();
+        Click(OtherModelButton("edit-model"));
+        Check(ui.Model == "post-interaction-model" && ui.OtherModels.Single().Model == "updated-before-first-send",
+            "editing another model swaps the working default without losing the previous one");
+        await layoutAsync();
+        Click(OtherModelButton("edit-model"));
+        await layoutAsync();
+        Click(OtherModelButton("remove-model"));
+        Click(Field<Button>("BackButton"));
+        Check(Field<Button>("DiscardButton").IsVisible && !ui.HasOtherModels,
+            "removing only a secondary model counts as a pending edit");
+        Click(Field<Button>("DiscardButton"));
+        Check(!settings.IsVisible && ui.OtherModels.Single().Model == "post-interaction-model",
+            "discarding restores removed models");
+        Click(sidebarSettings);
+        await layoutAsync();
+        Click(OtherModelButton("remove-model"));
+        Click(Field<Button>("SaveSettingsButton"));
+        Check(!settings.IsVisible && !new AgentWorkspaceViewModel(new PlatformStore(store.Root)).HasOtherModels &&
+            ui.Profiles.Single().Binding == updatedBinding && store.Search("", profile.Id).Count == 2,
+            "removing a connection persists without deleting chats or changing the primary binding");
+    }
+
+    static void CheckComposerAtBottom(AgentView view)
+    {
+        var composer = view.FindControl<Border>("Composer")!;
+        var bottom = composer.TranslatePoint(new Point(0, composer.Bounds.Height), view);
+        Check(composer.IsEffectivelyVisible && bottom is { } edge && Math.Abs(view.Bounds.Height - edge.Y - 16) <= 1,
+            "the composer stays at the bottom of the workspace with its 16-pixel margin");
+    }
+
     static async Task CheckChatInteractionAsync(FakeModel model, string root, string keyName, CancellationToken ct, bool historyOrderOnly = false)
     {
         if (historyOrderOnly)
@@ -1820,6 +1989,7 @@ finally
                         var detailsSplitter = view.FindControl<GridSplitter>("DetailsSplitter")!;
                         Check(!details.IsVisible && toggle.IsChecked == false && !detailsSplitter.IsVisible &&
                             !view.FindControl<ScrollViewer>("ChatScroll")!.IsVisible, "empty workspace opens without a detail panel or transcript");
+                        CheckComposerAtBottom(view);
                         Press(Key.B, KeyModifiers.Control);
                         await LayoutAsync();
                         Check(!ui.IsSidebarVisible && !sidebarSplitter.IsVisible, "Ctrl+B hides the session sidebar");
@@ -1849,8 +2019,190 @@ finally
                         Check(details.IsVisible && ui.IsDetailsVisible, "task details reopen from the toolbar");
                         toggle.IsChecked = false;
                         await LayoutAsync();
-                        Check(view.FindControl<Expander>("AgentSettings") is not null && view.FindControl<Expander>("AgentCapabilities") is not null,
-                            "agent configuration and capability controls remain accessible");
+                        var settings = view.FindControl<AgentSettingsView>("SettingsView")!;
+                        var sidebarSettings = view.FindControl<Button>("SettingsButton")!;
+                        var workspace = view.FindControl<Grid>("WorkspaceGrid")!;
+                        Check(sidebarSettings.IsEffectivelyVisible && !settings.IsVisible &&
+                            !workspace.GetVisualDescendants().OfType<Expander>().Any(c => c.Name is "AgentSettings" or "AgentCapabilities"),
+                            "sidebar contains a single settings entry instead of inline configuration lists");
+                        void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        var approvalButton = view.FindControl<Button>("ApprovalModeButton")!;
+                        async Task OpenApprovalMenuAsync(string selected)
+                        {
+                            approvalButton.Focus();
+                            approvalButton.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+                            await LayoutAsync();
+                            Check(approvalButton.Flyout!.IsOpen && !settings.IsVisible && workspace.IsVisible,
+                                "composer opens an approval popup without navigating away");
+                            foreach (var name in new[] { "Ask", "Assisted", "Full" })
+                                Check(view.FindControl<Control>(name + "Check")!.IsEffectivelyVisible == (name == selected),
+                                    "approval checkmark reflects current mode: " + name + " / " + selected);
+                        }
+                        async Task ChooseApprovalAsync(string option, ToolApprovalMode expected, string label)
+                        {
+                            Click(view.FindControl<Button>(option + "Option")!);
+                            await LayoutAsync();
+                            Check(!approvalButton.Flyout!.IsOpen && !settings.IsVisible && ui.ApprovalMode == expected &&
+                                view.FindControl<TextBlock>("ApprovalLabel")!.Text == label, "approval popup applies " + option);
+                        }
+                        T Field<T>(string name) where T : Control => settings.FindControl<T>(name)
+                            ?? throw new InvalidOperationException("Missing settings control: " + name);
+                        if (!historyOrderOnly)
+                        {
+                            ui.Input = "draft before settings";
+                            Click(sidebarSettings);
+                            await LayoutAsync();
+                            var sections = Field<ListBox>("Sections");
+                            Check(!workspace.IsVisible && settings.IsEffectivelyVisible && sections.SelectedIndex == 0 &&
+                                Field<TextBox>("EndpointInput").Text == profile.Endpoint &&
+                                settings.GetVisualDescendants().OfType<TextBox>().Count(t => t.IsEffectivelyVisible) == 3,
+                                "model connection shows only the three required fields");
+                            Press(Key.N, KeyModifiers.Control);
+                            Press(Key.Escape);
+                            await LayoutAsync();
+                            Check(workspace.IsVisible && !settings.IsVisible && ui.Input == "draft before settings",
+                                "Escape returns to the composer and leaves the draft intact");
+                            await OpenApprovalMenuAsync("Ask");
+                            Check(ui.Input == "draft before settings" && !ui.IsConnected,
+                                "opening the popup does not establish a connection or change the draft");
+                            view.FindControl<Avalonia.Controls.Primitives.ToggleButton>("ApprovalHelp")!.IsChecked = true;
+                            await LayoutAsync();
+                            Click(view.FindControl<Button>("ToolSettingsButton")!);
+                            await LayoutAsync();
+                            var searchInput = Field<TextBox>("SearchInput");
+                            Check(sections.SelectedIndex == 1 && !searchInput.IsEffectivelyVisible &&
+                                Field<ToggleSwitch>("FilesToggle").IsChecked == true && Field<ToggleSwitch>("TerminalToggle").IsChecked == true,
+                                "explicit tools link shows configured tools and hides unused search fields");
+                            var pathButton = Field<Button>("WorkspacePathButton");
+                            Check(ToolTip.GetTip(pathButton)?.ToString() == root, "workspace path tooltip shows the complete file boundary");
+                            Click(pathButton);
+                            await LayoutAsync();
+                            Check(sections.SelectedIndex == 0 && Field<TextBox>("WorkspaceInput").IsEffectivelyVisible,
+                                "file permissions link directly to the workspace directory");
+                            Field<Expander>("WorkspaceSection").IsExpanded = false;
+                            sections.SelectedIndex = 1;
+                            Field<ToggleSwitch>("SearchToggle").SetCurrentValue(ToggleSwitch.IsCheckedProperty, true);
+                            Click(Field<Button>("SaveSettingsButton"));
+                            await LayoutAsync();
+                            Check(settings.IsVisible && searchInput.IsEffectivelyVisible && Field<TextBlock>("Feedback").Text!.Contains("SearXNG") &&
+                                store.LoadProfiles().Single() == profile, "missing search address blocks saving without changing the profile");
+                            sections.SelectedIndex = 2;
+                            await LayoutAsync();
+                            Check(!Field<Expander>("TaskPaths").IsVisible, "preset paths stay hidden until packaging is enabled");
+                            ui.EnablePackaging = true;
+                            await LayoutAsync();
+                            Check(Field<Expander>("TaskPaths").IsEffectivelyVisible && !Field<Expander>("TaskPaths").IsExpanded,
+                                "built-in desktop packaging needs no additional task paths");
+                            sections.SelectedItem = Field<ListBoxItem>("AdvancedSection");
+                            await LayoutAsync();
+                            Field<Expander>("MemorySection").IsExpanded = true;
+                            await LayoutAsync();
+                            Check(!Field<TextBox>("MemoryInput").IsEffectivelyVisible, "unused memory directory is hidden");
+                            Field<CheckBox>("AutoMemoryToggle").SetCurrentValue(CheckBox.IsCheckedProperty, true);
+                            await LayoutAsync();
+                            Check(Field<TextBox>("MemoryInput").IsEffectivelyVisible && !Field<TextBox>("SkillsInput").IsEffectivelyVisible &&
+                                !Field<Grid>("ProfileActions").IsEnabled, "automatic memory reveals only its directory and protects unsaved edits");
+                            Click(Field<Button>("BackButton"));
+                            Check(settings.IsVisible && Field<Button>("DiscardButton").IsVisible, "leaving with changed permissions offers explicit discard");
+                            Click(Field<Button>("DiscardButton"));
+                            await LayoutAsync();
+                            Check(!settings.IsVisible && !ui.EnablePackaging && !ui.EnableAutoMemory && !ui.EnableWebSearch &&
+                                ui.EnableFiles && ui.EnableTerminal && ui.Input == "draft before settings" && ui.Status == "" &&
+                                store.LoadProfiles().Single() == profile, "discard restores the original profile, permissions and draft");
+                            Press(Key.B, KeyModifiers.Control);
+                            Press(Key.OemComma, KeyModifiers.Control);
+                            await LayoutAsync();
+                            Check(settings.IsVisible && sections.SelectedIndex == 0, "Ctrl+, opens model settings with sidebar hidden");
+                            Field<TextBox>("ModelInput").SetCurrentValue(TextBox.TextProperty, null);
+                            Check(ui.NeedsSetup, "clearing a field is safe during live settings editing");
+                            Field<TextBox>("ModelInput").SetCurrentValue(TextBox.TextProperty, profile.Model);
+                            Field<TextBox>("KeyNameInput").SetCurrentValue(TextBox.TextProperty, "invalid-variable-name");
+                            Click(Field<Button>("SaveSettingsButton"));
+                            Check(settings.IsVisible && Field<TextBlock>("Feedback").Text!.Contains("环境变量") &&
+                                store.LoadProfiles().Single() == profile, "invalid credentials keep the editor open");
+                            Field<TextBox>("KeyNameInput").SetCurrentValue(TextBox.TextProperty, keyName);
+                            Click(Field<Button>("SaveSettingsButton"));
+                            await LayoutAsync();
+                            Check(!settings.IsVisible && !ui.IsSidebarVisible && store.LoadProfiles().Single().Binding == profile.Binding,
+                                "saving an unchanged profile preserves session binding and sidebar visibility");
+                            Press(Key.B, KeyModifiers.Control);
+                            Click(sidebarSettings);
+                            var personalization = Field<ListBoxItem>("PersonalizationSection");
+                            var advanced = Field<ListBoxItem>("AdvancedSection");
+                            var instructions = Field<TextBox>("InstructionsInput");
+                            var resetInstructions = Field<Button>("ResetInstructionsButton");
+                            var management = Field<Expander>("ProfileManagement");
+                            sections.SelectedItem = personalization;
+                            await LayoutAsync();
+                            Check(instructions.IsEffectivelyVisible && string.IsNullOrEmpty(instructions.Text) && instructions.PlaceholderText!.Contains("默认"),
+                                "personalization offers a blank field with a localized hint");
+                            Check(!resetInstructions.IsEffectivelyVisible && !Field<TextBlock>("EditingProfile").IsEffectivelyVisible,
+                                "default instructions and a single profile need no reset or profile label");
+                            Check(!settings.GetVisualDescendants().OfType<Control>().Any(c => c.IsEffectivelyVisible && c.Name is "ProfilePicker" or "ProfileNameInput"),
+                                "personalization hides profile controls");
+                            Check(ui.Instructions == profile.Instructions, "displaying the localized hint preserves the stored prompt");
+                            const string preference = "请用中文回答。先给结论，再列出关键步骤。";
+                            instructions.SetCurrentValue(TextBox.TextProperty, preference);
+                            await LayoutAsync();
+                            Check(resetInstructions.IsEffectivelyVisible && ui.Instructions == preference && store.LoadProfiles().Single() == profile,
+                                "custom instructions are only a draft until saved");
+                            Click(Field<Button>("SaveSettingsButton"));
+                            Check(store.LoadProfiles().Single() == (profile with { Instructions = preference }),
+                                "saving personalization only updates the instruction field");
+                            Click(sidebarSettings);
+                            sections.SelectedItem = personalization;
+                            await LayoutAsync();
+                            Check(instructions.Text == preference, "saved custom instructions are editable");
+                            Click(resetInstructions);
+                            Click(Field<Button>("BackButton"));
+                            Click(Field<Button>("DiscardButton"));
+                            Check(ui.Instructions == preference, "discard cancels a reset of custom instructions");
+                            Click(sidebarSettings);
+                            sections.SelectedItem = personalization;
+                            Click(resetInstructions);
+                            Click(Field<Button>("SaveSettingsButton"));
+                            Check(!settings.IsVisible && store.LoadProfiles().Single().Binding == profile.Binding,
+                                "resetting personalized instructions restores the original session binding");
+                            Click(sidebarSettings);
+                            sections.SelectedItem = advanced;
+                            await LayoutAsync();
+                            Check(!management.IsExpanded && !management.GetVisualDescendants().OfType<Button>().Any(b =>
+                                b.IsEffectivelyVisible && b.Name is "NewProfileButton" or "DeleteButton"),
+                                "multiple profile management is collapsed by default");
+                            management.IsExpanded = true;
+                            await LayoutAsync();
+                            Check(Field<Button>("NewProfileButton").IsEffectivelyVisible && Field<Button>("DeleteButton").IsEffectivelyVisible &&
+                                Field<ComboBox>("ProfilePicker").IsEffectivelyVisible && Field<TextBox>("ProfileNameInput").IsEffectivelyVisible,
+                                "expanding multi-agent management exposes the existing profile controls");
+                            Click(Field<Button>("NewProfileButton"));
+                            Check(ui.Profiles.Count == 2 && ui.SelectedProfile?.Id != profile.Id && ui.NeedsSetup &&
+                                !ui.EnableTerminal && !ui.EnableFiles && !ui.EnablePackaging && Field<TextBlock>("EditingProfile").IsEffectivelyVisible,
+                                "adding a profile starts without permissions or connection credentials");
+                            var added = ui.SelectedProfile!;
+                            var picker = Field<ComboBox>("ProfilePicker");
+                            picker.SetCurrentValue(ComboBox.SelectedItemProperty, profile);
+                            await LayoutAsync();
+                            Check(ui.SelectedProfile == profile && ui.EnableFiles && ui.EnableTerminal && !ui.NeedsSetup &&
+                                Field<TextBlock>("EditingProfile").Text!.Contains(profile.Name), "switching profiles restores the selected connection and permissions");
+                            picker.SetCurrentValue(ComboBox.SelectedItemProperty, added);
+                            await LayoutAsync();
+                            Check(ui.SelectedProfile == added && !ui.EnableFiles && !ui.EnableTerminal && ui.NeedsSetup,
+                                "returning to the new profile does not copy permissions across profiles");
+                            Click(Field<Button>("ConfirmDeleteButton"));
+                            Check(ui.Profiles.Count == 1 && ui.SelectedProfile == profile && store.LoadProfiles().Single() == profile,
+                                "deleting an unused profile restores the remaining profile");
+                            Field<Expander>("CompactionSection").IsExpanded = true;
+                            ui.EnableCompaction = true;
+                            Field<TextBox>("OutputLimit").SetCurrentValue(TextBox.TextProperty, "99999");
+                            Click(Field<Button>("SaveSettingsButton"));
+                            Check(settings.IsVisible && Field<TextBlock>("Feedback").Text!.Contains("上下文") && store.LoadProfiles().Single() == profile,
+                                "invalid token budgets cannot prevent a later chat from starting");
+                            Click(Field<Button>("BackButton"));
+                            Click(Field<Button>("DiscardButton"));
+                            Check(!settings.IsVisible && ui.OutputTokens == profile.OutputTokens && !ui.EnableCompaction,
+                                "discard after profile management restores the last persisted settings");
+                            ui.Input = "";
+                        }
                         await ui.InitializeOnStartupAsync();
                         Check(ui.IsConnected && ui.CanSend && ui.CanType && ui.CanEditSettings && ui.Sessions.Count == 0,
                             "startup initializes an editable conversation without creating empty history");
@@ -1881,6 +2233,8 @@ finally
                                 "search matches message text locally without rewriting session history");
                             ui.HistoryQuery = "";
                             await ui.SwitchToSessionAsync(earlierSession);
+                            await LayoutAsync();
+                            CheckComposerAtBottom(view);
                             Check(ui.Input == "", "a draft is not copied into another session");
                             await ui.SwitchToSessionAsync(ui.Sessions.Single(s => s.Id != earlierSessionId));
                             Check(ui.Input == "draft for second conversation" &&
@@ -1992,6 +2346,7 @@ finally
                             "profile edits in the startup blank conversation apply before its first request");
                         Check(ui.CanEditSettings, "agent settings remain editable after the first interaction");
                         await LayoutAsync();
+                        CheckComposerAtBottom(view);
                         Check(!ui.CanSubmit && ui.ActivityText == "" && ui.Status == "" && !view.FindControl<Button>("SendButton")!.IsEnabled,
                             "no duplicate status after a reply and blank input cannot be sent");
                         Press(Key.Up);
@@ -2000,28 +2355,32 @@ finally
                         Press(Key.Up);
                         Check(ui.Input == "keep my edits", "up does not overwrite a draft");
                         ui.Input = "";
-                        ui.Model = "post-interaction-model";
-                        ui.SaveProfileCommand.Execute(null);
-                        Check(ui.ActiveModel == "updated-before-first-send", "composer shows the active model until a new session opens");
+                        await CheckModelMenuAsync(view, ui, profile, store, keyName, LayoutAsync, ct);
                         var updatedBinding = ui.Profiles.Single().Binding;
-                        Check(ui.CanEditSettings && ui.Status.Contains("新会话将使用最新设置"),
-                            "saved profile changes remain available and clearly apply to new sessions");
-                        Check(view.FindControl<Button>("NewConversationButton")!.IsEnabled,
-                            "new-conversation button is enabled after the first interaction");
+                        ui.Input = "two tools";
+                        await OpenApprovalMenuAsync("Ask");
+                        await ChooseApprovalAsync("Assisted", ToolApprovalMode.Assisted, "帮我批准");
+                        Check(ui.Input == "two tools" && ui.IsChatEmpty, "changing modes preserves draft and creates no messages");
+                        await OpenApprovalMenuAsync("Assisted");
+                        approvalButton.Flyout!.Hide();
                         await ui.NewConversationCommand.ExecuteAsync(null);
-                        Check(ui.IsConnected && ui.ChatItems.Count == 0 && ui.Sessions.Count == 1 && ui.CanSend &&
-                            !ui.CanStartNewConversation,
-                            "new conversation preserves prior history and opens a blank unsaved workspace");
-
+                        Check(ui.AsksForApproval && ui.Input == "two tools", "new chat clears preselected access even before the first prompt");
+                        await OpenApprovalMenuAsync("Ask");
+                        await ChooseApprovalAsync("Assisted", ToolApprovalMode.Assisted, "帮我批准");
                         model.EnqueueTools(("write_workspace_file", new { path = "chat-once.txt", content = "once" }),
                             ("write_workspace_file", new { path = "chat-denied.txt", content = "denied" }));
-                        ui.Input = "two tools";
                         await ui.SendCommand.ExecuteAsync(null);
                         Check(ui.Sessions.Single(s => s.Name == "two tools").Binding == updatedBinding,
                             "new conversations use profile changes saved after prior interaction");
                         var cards = ui.ChatItems.Where(c => c.IsPendingApproval).ToArray();
                         var once = cards.Single(c => c.Text.Contains("chat-once.txt"));
                         await LayoutAsync();
+                        await OpenApprovalMenuAsync("Assisted");
+                        await ChooseApprovalAsync("Full", ToolApprovalMode.Full, "完全访问权限");
+                        Check(ui.HasApproval && cards.All(c => c.IsPendingApproval) && !File.Exists(Path.Combine(root, "chat-once.txt")),
+                            "mode selection cannot authorize existing approval cards");
+                        await OpenApprovalMenuAsync("Full");
+                        await ChooseApprovalAsync("Ask", ToolApprovalMode.Ask, "请求批准");
                         Check(once.ActionTitle == "写入文件" && once.Preview == "chat-once.txt" &&
                             view.GetVisualDescendants().OfType<Border>().Count(b => b.Classes.Contains("tool") && b.IsEffectivelyVisible) == 2,
                             "pending operations show their target with independent approval cards");
@@ -2058,7 +2417,8 @@ finally
                         Check(!ui.ChatItems.Any(c => c.IsPendingApproval), "session choice immediately collapses all current cards");
                         await choosing;
                         Check(ui.SessionApprovalEnabled && File.Exists(Path.Combine(root, "chat-session-b.txt")), "chat session action grants the live session");
-                        ui.RevokeSessionApprovalCommand.Execute(null);
+                        await OpenApprovalMenuAsync("Full");
+                        await ChooseApprovalAsync("Ask", ToolApprovalMode.Ask, "请求批准");
 
                         model.EnqueueText(string.Join("\n", Enumerable.Repeat("scroll-content", 100)));
                         ui.Input = "long reply";
@@ -2099,10 +2459,12 @@ finally
                         Check(saved.Messages?.Count == ui.ChatItems.Count,
                             $"latest cache includes all visible messages (cache {saved.Messages?.Count}; visible {ui.ChatItems.Count}; status: {ui.Status})");
                         Check(saved.Messages is not null && !JsonSerializer.Serialize(saved.Messages).Contains("local-test-key"), "structured history is persisted and redacted");
+                        await OpenApprovalMenuAsync("Ask");
+                        await ChooseApprovalAsync("Assisted", ToolApprovalMode.Assisted, "帮我批准");
                         await ui.DisconnectCommand.ExecuteAsync(null);
                         ui.SelectedSession = ui.Sessions.Single(s => s.Id == saved.Id);
                         await ui.RestoreSessionCommand.ExecuteAsync(null);
-                        Check(ui.ChatItems.Count == saved.Messages!.Count && !ui.ChatItems.Any(c => c.IsPendingApproval) && !ui.SessionApprovalEnabled,
+                        Check(ui.ChatItems.Count == saved.Messages!.Count && !ui.ChatItems.Any(c => c.IsPendingApproval) && ui.AsksForApproval,
                             "message history restores without actionable approval cards or session grants");
                         Check(ui.ChatItems.Any(c => c.IsGrouped) && ui.ChatItems.Any(c => c.DecisionSummary.Contains("已拒绝")),
                             "restored decisions remain compact and non-actionable");
@@ -2174,6 +2536,37 @@ finally
         var profile = new AgentProfile { Name = "Session approval", Endpoint = model.Endpoint, Model = "fake-model", KeyEnvironmentVariable = keyName,
             WorkspaceRoot = root, Files = true };
         HarnessSettings Settings() => new(profile.Endpoint, profile.Model, profile.KeyEnvironmentVariable, "", profile);
+        using (var picker = new HarnessWorkspace(Settings(), output.Enqueue))
+        {
+            await picker.InitializeAsync(ct);
+            Check(picker.ApprovalMode == ToolApprovalMode.Ask, "explicit approval is the default for new conversations");
+            picker.SetApprovalMode(ToolApprovalMode.Assisted);
+            await File.WriteAllTextAsync(Path.Combine(root, "assisted.txt"), "allowed-read", ct);
+            model.EnqueueTool("read_workspace_file", new { path = "assisted.txt" });
+            model.EnqueueText("read complete");
+            var read = await picker.SendAsync("read file", cancellationToken: ct);
+            Check(read.Approvals.Count == 0 && model.Requests.Last().Contains("allowed-read") && !picker.ApproveForSession,
+                "assisted mode authorizes read-only workspace access without full approval");
+            model.EnqueueTools(("read_workspace_file", new { path = "assisted.txt" }),
+                ("write_workspace_file", new { path = "mixed.txt", content = "blocked" }));
+            var mixed = await picker.SendAsync("mixed batch", cancellationToken: ct);
+            Check(mixed.Approvals.Count == 2 && !File.Exists(Path.Combine(root, "mixed.txt")),
+                "a mixed batch still requires approval for each request");
+            picker.SetApprovalMode(ToolApprovalMode.Full);
+            Check(picker.State == HarnessState.AwaitingApproval && picker.PendingApprovals.Count == 2,
+                "changing mode does not retroactively grant pending requests");
+            await picker.DecideAsync(mixed.Approvals[0].Id, false, cancellationToken: ct);
+            model.EnqueueText("denied");
+            await picker.DecideAsync(mixed.Approvals[1].Id, false, cancellationToken: ct);
+            model.EnqueueTool("write_workspace_file", new { path = "picker-full.txt", content = "approved" });
+            model.EnqueueText("written");
+            var full = await picker.SendAsync("write approved", cancellationToken: ct);
+            Check(full.Approvals.Count == 0 && File.Exists(Path.Combine(root, "picker-full.txt")) && !File.Exists(Path.Combine(root, "mixed.txt")),
+                "full approval applies only to future requests and respects prior denial");
+            picker.SetApprovalMode(ToolApprovalMode.Assisted);
+            picker.Cancel();
+            Check(picker.ApprovalMode == ToolApprovalMode.Ask, "cancellation clears assisted mode");
+        }
         StoredConversation stored;
         using (var workspace = new HarnessWorkspace(Settings(), output.Enqueue))
         {
@@ -2989,6 +3382,22 @@ finally
 
     static async Task CheckPlatformAsync(FakeModel model, ConcurrentQueue<string> output, string root, string keyName, CancellationToken ct)
     {
+        await using (var probe = new FakeModel())
+        {
+            var service = new Uri("https://api.deepseek.com/v1");
+            Check(ModelConnection.ToolOptionsFor(new Uri("https://api.deepseek.com.example.org")) is null &&
+                ModelConnection.ToolOptionsFor(new Uri(probe.Endpoint)) is null, "custom services do not receive provider-only options");
+            using var client = new OpenAI.Chat.ChatClient("deepseek-flash", new System.ClientModel.ApiKeyCredential("local-test-key"),
+                new OpenAI.OpenAIClientOptions { Endpoint = new Uri(probe.Endpoint) }).AsIChatClient();
+            probe.EnqueueText("ok");
+            var options = new ChatOptions { RawRepresentationFactory = ModelConnection.ToolOptionsFor(service),
+                Tools = [AIFunctionFactory.Create(() => "sample", "example")] };
+            await foreach (var _ in client.GetStreamingResponseAsync("test", options, ct)) { }
+            using var payload = JsonDocument.Parse(probe.Requests.Single());
+            Check(payload.RootElement.GetProperty("thinking").GetProperty("type").GetString() == "disabled" &&
+                payload.RootElement.GetProperty("tools").GetArrayLength() == 1, "DeepSeek tool requests use non-thinking mode");
+            probe.AssertHealthy();
+        }
         var store = new PlatformStore(Path.Combine(root, "platform-cache"));
         var profile = new AgentProfile { Name = "General Agent", Endpoint = model.Endpoint, Model = "fake-model",
             KeyEnvironmentVariable = keyName, WorkspaceRoot = root, ScriptsDirectory = root, Files = true, Terminal = true,
@@ -3510,6 +3919,8 @@ sealed class MockSearch : IAsyncDisposable
 
 sealed class FakeModel : IAsyncDisposable
 {
+    public string? ExpectedApiKey { get; init; }
+    public bool CorrectAuthorization { get; private set; } = true;
     private readonly HttpListener listener = new();
     private readonly ConcurrentQueue<string[]> replies = new();
     private readonly ConcurrentQueue<string> requests = new();
@@ -3568,6 +3979,8 @@ sealed class FakeModel : IAsyncDisposable
             catch (HttpListenerException) when (stop.IsCancellationRequested) { break; }
             catch (ObjectDisposedException) when (stop.IsCancellationRequested) { break; }
             using var reader = new StreamReader(context.Request.InputStream);
+            if (ExpectedApiKey is not null && context.Request.Headers["Authorization"] != "Bearer " + ExpectedApiKey)
+                CorrectAuthorization = false;
             requests.Enqueue(await reader.ReadToEndAsync());
             if (!replies.TryDequeue(out var reply))
             {

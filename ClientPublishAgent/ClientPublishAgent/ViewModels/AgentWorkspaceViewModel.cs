@@ -55,8 +55,19 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 	[ObservableProperty] public partial DateTimeOffset HistoryNow { get; set; } = DateTimeOffset.UtcNow;
 	[ObservableProperty] public partial AgentProfile? SelectedProfile { get; set; }
 	[ObservableProperty] public partial StoredConversation? SelectedSession { get; set; }
-	[ObservableProperty, NotifyPropertyChangedFor(nameof(ActiveProfile))] public partial string ProfileName { get; set; } = "Personal Assistant";
-	[ObservableProperty] public partial string Instructions { get; set; } = "";
+	[ObservableProperty, NotifyPropertyChangedFor(nameof(ActiveProfile)), NotifyPropertyChangedFor(nameof(ModelConnectionHint))]
+	public partial string ProfileName { get; set; } = "Personal Assistant";
+	[ObservableProperty, NotifyPropertyChangedFor(nameof(CustomInstructions))] public partial string Instructions { get; set; } = "";
+	// Keep the stored default intact: existing conversations are bound to its exact text.
+	public string CustomInstructions
+	{
+		get => Instructions == AgentProfile.DefaultInstructions ? "" : Instructions;
+		set
+		{
+			if (!string.IsNullOrEmpty(value)) Instructions = value;
+			else Instructions = SelectedProfile?.Instructions == "" ? "" : AgentProfile.DefaultInstructions;
+		}
+	}
 	[ObservableProperty] public partial string WorkspaceRoot { get; set; } = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 	[ObservableProperty] public partial bool EnableFiles { get; set; }
 	[ObservableProperty] public partial bool EnableTerminal { get; set; }
@@ -84,6 +95,8 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 	[ObservableProperty] public partial bool IsSidebarVisible { get; set; } = true;
 	[ObservableProperty] public partial string ThreadTitle { get; private set; } = "新会话";
 	public string ActiveProfile => !_needsInitialTitle && _current?.ProfileSnapshot is { } profile ? profile.Name : ProfileName;
+	public bool HasMultipleProfiles => Profiles.Count > 1;
+	public string ModelConnectionHint => HasMultipleProfiles ? $"模型连接 · {ActiveProfile}" : "模型连接";
 	public string ActiveModel => !_needsInitialTitle && _current?.ProfileSnapshot is { } profile ? profile.Model :
 		string.IsNullOrWhiteSpace(Model) ? "选择模型" : Model;
 	public string CacheInfo => _store is null ? "" : $"对话与日志保存在本机，请保护此目录中的敏感内容。\n{_store.Root}";
@@ -93,6 +106,11 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 	public AgentWorkspaceViewModel() : this(null) { }
 	public AgentWorkspaceViewModel(PlatformStore? store)
 	{
+		Profiles.CollectionChanged += (_, _) =>
+		{
+			OnPropertyChanged(nameof(HasMultipleProfiles));
+			OnPropertyChanged(nameof(ModelConnectionHint));
+		};
 		ChatItems.CollectionChanged += (_, _) =>
 		{
 			OnPropertyChanged(nameof(IsChatEmpty));
@@ -110,7 +128,14 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 	partial void OnSelectedProfileChanged(AgentProfile? value)
 	{
 		if (value is null) return;
-		Endpoint = value.Endpoint; Model = value.Model; KeyEnvironmentVariable = value.KeyEnvironmentVariable;
+		ApplyProfile(value);
+		RefreshHistory();
+	}
+
+	internal void ApplyProfile(AgentProfile value)
+	{
+		SetModel(ModelConnection.From(value));
+		LoadModels(value);
 		ScriptsDirectory = value.ScriptsDirectory; ProfileName = value.Name; Instructions = value.Instructions;
 		MarketServerRoot = value.MarketServerRoot;
 		WorkspaceRoot = value.WorkspaceRoot; EnableFiles = value.Files; EnableTerminal = value.Terminal;
@@ -119,16 +144,17 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 		EnableAutoMemory = value.AutoMemory; EnableAutoSkills = value.AutoSkills;
 		EnableWebSearch = value.WebSearch; SearchEndpoint = value.SearchEndpoint ?? "";
 		EnableCompaction = value.Compaction; ContextTokens = value.ContextTokens; OutputTokens = value.OutputTokens;
-		RefreshHistory();
 	}
 	partial void OnSelectedSessionChanged(StoredConversation? value) { if (value is not null) SessionName = value.Name; }
-	private AgentProfile CaptureProfile() => new()
+	// Clearing a TextBox can send null before the next keystroke.
+	private static string TrimSetting(string? value) => value?.Trim() ?? "";
+	internal AgentProfile CaptureProfile() => new()
 	{
-		Id = SelectedProfile?.Id ?? Guid.NewGuid(), Name = ProfileName.Trim(), Instructions = Instructions,
-		Endpoint = Endpoint.Trim(), Model = Model.Trim(), KeyEnvironmentVariable = KeyEnvironmentVariable.Trim(),
-		ScriptsDirectory = ScriptsDirectory.Trim(), WorkspaceRoot = WorkspaceRoot.Trim(), Files = EnableFiles,
-		MarketServerRoot = MarketServerRoot.Trim(),
-		FileMemory = EnableMemory, Skills = EnableSkills, MemoryDirectory = MemoryDirectory.Trim(), SkillsDirectory = SkillsDirectory.Trim(),
+		Id = SelectedProfile?.Id ?? Guid.NewGuid(), Name = TrimSetting(ProfileName), Instructions = Instructions ?? "",
+		Endpoint = TrimSetting(Endpoint), Model = TrimSetting(Model), KeyEnvironmentVariable = TrimSetting(KeyEnvironmentVariable),
+		ScriptsDirectory = TrimSetting(ScriptsDirectory), WorkspaceRoot = TrimSetting(WorkspaceRoot), Files = EnableFiles,
+		MarketServerRoot = TrimSetting(MarketServerRoot),
+		FileMemory = EnableMemory, Skills = EnableSkills, MemoryDirectory = TrimSetting(MemoryDirectory), SkillsDirectory = TrimSetting(SkillsDirectory),
 		AutoMemory = EnableAutoMemory, AutoSkills = EnableAutoSkills, WebSearch = EnableWebSearch,
 		SearchEndpoint = string.IsNullOrWhiteSpace(SearchEndpoint) ? null : SearchEndpoint.Trim(),
 		Terminal = EnableTerminal, Packaging = EnablePackaging, BackgroundResearch = EnableBackground,
@@ -136,20 +162,20 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 	};
 	[RelayCommand]
 	private void SaveProfile() => TrySaveProfile();
-	private bool TrySaveProfile()
+	internal bool TrySaveProfile()
 	{
 		if (!RequireStore() || !CanEditSettings) return false;
 		try
 		{
 			var profile = CaptureProfile();
 			if (string.IsNullOrWhiteSpace(profile.Name)) throw new ArgumentException("Agent 名称不能为空。");
-			if (profile.KeyEnvironmentVariable.Length > 128 || (profile.KeyEnvironmentVariable.Length > 0 &&
-				!System.Text.RegularExpressions.Regex.IsMatch(profile.KeyEnvironmentVariable, @"^[A-Za-z_][A-Za-z0-9_]*$")))
-				throw new ArgumentException("仅填写环境变量名，不是密钥。");
+			if (IsAddingModel) EditedModel.Validate();
 			var next = Profiles.Where(p => p.Id != profile.Id).Append(profile).ToList();
-			_store!.SaveProfiles(next, profile.Id);
+			_store!.SaveProfiles(next, profile.Id, OtherModels);
 			Profiles.Clear(); foreach (var p in next) Profiles.Add(p);
 			SelectedProfile = profile;
+			LoadModels(profile);
+			if (_needsInitialTitle && _current?.Binding != profile.Binding) RevokeSessionApproval();
 			Status = IsConnected && !_needsInitialTitle ? "已保存，新会话将使用最新设置。" : "配置已保存。";
 			return true;
 		}
@@ -279,10 +305,10 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 			SelectedSession = session;
 			return;
 		}
-		if (SelectedProfile is null || SelectedProfile.Id != session.ProfileId || CaptureProfile().Binding != session.Binding)
+		if (ResolveSessionProfile(session) is null)
 		{
 			SelectedSession = Sessions.FirstOrDefault(s => s.Id == _current?.Id);
-			Status = "此会话绑定了其他配置。请在 Agent 配置中切回原设置，或新建会话。";
+			Status = "此会话绑定了其他配置。请在「设置」中切回原配置，或新建会话。";
 			return;
 		}
 		SelectedSession = session;
@@ -296,9 +322,9 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 
 	public ObservableCollection<HarnessApproval> Approvals { get; } = [];
 
-	[ObservableProperty, NotifyPropertyChangedFor(nameof(NeedsSetup))] public partial string Endpoint { get; set; } = "";
-	[ObservableProperty, NotifyPropertyChangedFor(nameof(NeedsSetup)), NotifyPropertyChangedFor(nameof(ActiveModel))] public partial string Model { get; set; } = "";
-	[ObservableProperty, NotifyPropertyChangedFor(nameof(NeedsSetup))] public partial string KeyEnvironmentVariable { get; set; } = "";
+	[ObservableProperty, NotifyPropertyChangedFor(nameof(NeedsSetup)), NotifyPropertyChangedFor(nameof(CanAddModel))] public partial string Endpoint { get; set; } = "";
+	[ObservableProperty, NotifyPropertyChangedFor(nameof(NeedsSetup)), NotifyPropertyChangedFor(nameof(CanAddModel)), NotifyPropertyChangedFor(nameof(ActiveModel))] public partial string Model { get; set; } = "";
+	[ObservableProperty, NotifyPropertyChangedFor(nameof(NeedsSetup)), NotifyPropertyChangedFor(nameof(CanAddModel))] public partial string KeyEnvironmentVariable { get; set; } = "";
 	[ObservableProperty] public partial string ScriptsDirectory { get; set; } = "";
 	[ObservableProperty, NotifyPropertyChangedFor(nameof(CanSubmit))] public partial string Input { get; set; } = "";
 	[ObservableProperty] public partial string Conversation { get; set; } = "";
@@ -338,6 +364,7 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 	[NotifyPropertyChangedFor(nameof(NeedsSetup))]
 	[NotifyPropertyChangedFor(nameof(ActiveModel))]
 	[NotifyPropertyChangedFor(nameof(ActiveProfile))]
+	[NotifyPropertyChangedFor(nameof(ModelConnectionHint))]
 	[NotifyPropertyChangedFor(nameof(CanType))]
 	[NotifyPropertyChangedFor(nameof(CanStartNewConversation))]
 	[NotifyPropertyChangedFor(nameof(CanCancel))]
@@ -360,8 +387,19 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 	[ObservableProperty]
 	[NotifyPropertyChangedFor(nameof(CanRevokeSessionApproval))]
 	[NotifyPropertyChangedFor(nameof(ApprovalModeText))]
-	public partial bool SessionApprovalEnabled { get; set; }
-	public string ApprovalModeText => SessionApprovalEnabled ? ChatText.SessionApproval : ChatText.DefaultApproval;
+	[NotifyPropertyChangedFor(nameof(AsksForApproval))]
+	[NotifyPropertyChangedFor(nameof(AssistedApprovalEnabled))]
+	[NotifyPropertyChangedFor(nameof(SessionApprovalEnabled))]
+	public partial ToolApprovalMode ApprovalMode { get; private set; }
+	public bool AsksForApproval => ApprovalMode == ToolApprovalMode.Ask;
+	public bool AssistedApprovalEnabled => ApprovalMode == ToolApprovalMode.Assisted;
+	public bool SessionApprovalEnabled => ApprovalMode == ToolApprovalMode.Full;
+	public string ApprovalModeText => ApprovalMode switch
+	{
+		ToolApprovalMode.Full => ChatText.SessionApproval,
+		ToolApprovalMode.Assisted => ChatText.AssistedApproval,
+		_ => ChatText.DefaultApproval
+	};
 
 	public bool CanConnect => _store is not null && !IsBusy && !IsConnected && !_closing;
 	public bool CanEditSettings => _store is not null && !IsBusy && !_closing;
@@ -372,7 +410,7 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 	public bool CanDecide => !IsBusy && !_closing && SelectedApproval is not null;
 	public bool CanCancel => (IsConnected && IsBusy) || HasApproval || (_workspace?.HasBackgroundWork == true);
 	public bool CanDisconnect => IsConnected && !IsBusy && !_closing;
-	public bool CanRevokeSessionApproval => SessionApprovalEnabled && !IsBusy && !_closing;
+	public bool CanRevokeSessionApproval => !AsksForApproval && !IsBusy && !_closing;
 	public string ApprovalDetails => SelectedApproval is { } item
 		? $"工具：{item.Task}\n目录：{item.PublishRootDirectory}" +
 		  (string.IsNullOrEmpty(item.CurrentVersion) ? "" : $"\n当前版本：{item.CurrentVersion}\n目标版本：{item.NextVersion}\n地址：{item.OssHost}") + $"\n\n{item.Details}"
@@ -382,6 +420,7 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 	private async Task NewConversationAsync()
 	{
 		if (!IsBusy) HistoryQuery = "";
+		if (_needsInitialTitle) RevokeSessionApproval();
 		if (!CanStartNewConversation || _workspace is null) return;
 		await DisconnectAsync();
 		if (!IsConnected) await StartNewConversationAsync();
@@ -412,8 +451,9 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 		Status = "";
 		try
 		{
-			var profile = CaptureProfile();
 			var stored = restore ? _store!.Load(selectedHistory!.Id) : null;
+			var profile = stored is null ? CaptureProfile() : ResolveSessionProfile(stored)
+				?? throw new InvalidOperationException("此会话绑定的模型连接或其他设置已更改。请先恢复原配置。");
 			if (stored is not null) PlatformStore.ValidateBinding(stored, profile);
 			var settings = new HarnessSettings(profile.Endpoint, profile.Model, profile.KeyEnvironmentVariable, profile.ScriptsDirectory, profile);
 			_workspace = new HarnessWorkspace(settings, line => Dispatcher.UIThread.Invoke(() => AppendTaskLog(line)),
@@ -437,7 +477,7 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 			Conversation = TrimLog(stored?.Transcript ?? ""); TaskLog = TrimLog(stored?.Log ?? "");
 			ChatItems.Clear();
 			_assistantEntry = null;
-			SessionApprovalEnabled = false;
+			ApprovalMode = ToolApprovalMode.Ask;
 			if (stored?.Messages is { } messages)
 				foreach (var message in messages) ChatItems.Add(new ChatEntryViewModel(this, message.Role, message.Title, message.Text));
 			else if (!string.IsNullOrEmpty(stored?.Transcript))
@@ -493,6 +533,18 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 		if (IsScriptInputAvailable) IsScriptInteractionExpanded = true;
 	});
 
+	private async Task<bool> EnsureConversationAsync()
+	{
+		if (IsConnected && _needsInitialTitle && _current is { } current && current.Binding != CaptureProfile().Binding)
+		{
+			if (!TrySaveProfile()) return false;
+			await DisconnectCoreAsync(updateHistoryOrder: false, keepInput: true);
+			if (IsConnected) return false;
+		}
+		if (!IsConnected) await StartNewConversationAsync();
+		return IsConnected;
+	}
+
 	[RelayCommand]
 	private async Task SendAsync()
 	{
@@ -500,18 +552,9 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 		var message = Input?.Trim() ?? "";
 		if (message.Length == 0) return;
 		HistoryQuery = "";
-		if (IsConnected && _needsInitialTitle && _current is { } current && current.Binding != CaptureProfile().Binding)
-		{
-			if (!TrySaveProfile()) return;
-			await DisconnectCoreAsync(updateHistoryOrder: false, keepInput: true);
-			if (IsConnected) return;
-		}
-		if (!IsConnected)
-		{
-			await StartNewConversationAsync();
-		}
+		if (!await EnsureConversationAsync()) return;
 		var workspace = _workspace;
-		if (!IsConnected || workspace is null) return;
+		if (workspace is null) return;
 		var previousTranscript = _transcript.ToString();
 		Input = "";
 		var userMessage = new ChatEntryViewModel(this, "user", ChatText.You, workspace.RedactLocal(message));
@@ -596,14 +639,25 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 		if (entry is not null) await DecideCardAsync(entry, true, true);
 	}
 
+	internal async Task SetApprovalModeAsync(ToolApprovalMode mode)
+	{
+		if (!CanEditSettings || mode == ApprovalMode) return;
+		if (mode == ToolApprovalMode.Ask) { RevokeSessionApproval(); return; }
+		if (!await EnsureConversationAsync() || _workspace is null || !CanEditSettings) return;
+		try
+		{
+			_workspace.SetApprovalMode(mode);
+			ApprovalMode = _workspace.ApprovalMode;
+		}
+		catch (InvalidOperationException ex) { Status = ex.Message; }
+	}
+
 	[RelayCommand]
 	private void RevokeSessionApproval()
 	{
 		if (!CanRevokeSessionApproval || _workspace is null) return;
 		_workspace.RevokeSessionApproval();
-		SessionApprovalEnabled = false;
-		AppendConversation("已恢复逐次授权。");
-		Status = "";
+		ApprovalMode = ToolApprovalMode.Ask;
 	}
 
 	[RelayCommand]
@@ -624,7 +678,7 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 		try
 		{
 			var running = action();
-			SessionApprovalEnabled = _workspace?.ApproveForSession == true;
+			ApprovalMode = _workspace?.ApprovalMode ?? ToolApprovalMode.Ask;
 			_operation = running;
 			var result = await running;
 			CommitReply(result.Text);
@@ -660,7 +714,7 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 		finally
 		{
 			ActivityText = "";
-			SessionApprovalEnabled = _workspace?.ApproveForSession == true;
+			ApprovalMode = _workspace?.ApprovalMode ?? ToolApprovalMode.Ask;
 			await Dispatcher.UIThread.InvokeAsync(() => { });
 			try { await SaveCurrentAsync(); }
 			catch (Exception ex) { Status = "本地历史保存失败：" + ex.Message + "；请勿关闭应用，重试断开以保存。"; }
@@ -676,7 +730,7 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 		_workspace.Cancel();
 		_restoredUnresolved = true;
 		ExpireApprovalCards();
-		SessionApprovalEnabled = false;
+		ApprovalMode = ToolApprovalMode.Ask;
 		if (!IsBusy)
 		{
 			Approvals.Clear(); SelectedApproval = null; HasApproval = false;
@@ -710,7 +764,7 @@ public partial class AgentWorkspaceViewModel : ViewModelBase
 		ChatItems.Clear();
 		ThreadTitle = "新会话";
 		_workspace = null;
-		SessionApprovalEnabled = false;
+		ApprovalMode = ToolApprovalMode.Ask;
 		_current = null;
 		Approvals.Clear(); SelectedApproval = null; HasApproval = false;
 		IsConnected = false;

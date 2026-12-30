@@ -136,7 +136,8 @@ function xcrun {
 			Set-Content (Join-Path $old 'update/updater') 'new updater'
 		}
 		Set-Content (Join-Path $patches $file) "test payload $rid"
-		$record = @{ Version='1.0.3'; PacketName=$packet; Url="https://example.test/$rid/$file"; Hash=(Get-FileHash (Join-Path $patches $file)).Hash }
+		$baseUrl = if ($mac -and $channel -eq 'stable') { "https://ufe.gildata.com/warrenqf1-updates/$rid" } else { "https://example.test/$rid" }
+		$record = @{ Version='1.0.3'; PacketName=$packet; Url="$baseUrl/$file"; Hash=(Get-FileHash (Join-Path $patches $file)).Hash }
 		$record.IsMandatory = $channel -eq 'beta'
 		$record.Description = "批量上传研报`n支持对比多家公司"
 		if ($rid -eq 'osx-arm64') {
@@ -145,10 +146,19 @@ function xcrun {
 			$deltaHash = (Get-FileHash $delta).Hash.ToLowerInvariant()
 			$name = "delta_v1.0.2_to_v1.0.3-$deltaHash.delta.dmg"
 			Move-Item -LiteralPath $delta -Destination (Join-Path $patches $name)
-			$record.Delta = @{ FromVersion='1.0.2'; Hash=$deltaHash; Url="https://example.test/$rid/$name" }
+			$record.Delta = @{ FromVersion='1.0.2'; Hash=$deltaHash; Url="$baseUrl/$name" }
 			$expected += $name
 		}
-		@(@{Version='1.0.2'},$record) | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $patches $feed)
+		if ($channel -eq 'stable') {
+			$expected = @($expected | Where-Object { $_ -ne $feed }) + @($feed)
+			if ($mac) { $expected += 'oss_config.json' }
+		}
+		$prior = @{Version='1.0.2'}
+		if ($mac -and $channel -eq 'stable') {
+			Set-Content (Join-Path $patches 'previous.delta.dmg') 'previous'
+			$prior.Delta = @{ FromVersion='1.0.0'; Url="$baseUrl/previous.delta.dmg"; Hash=(Get-FileHash (Join-Path $patches 'previous.delta.dmg')).Hash }
+		}
+		@($prior,$record) | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $patches $feed)
 		Set-Content (Join-Path $patches 'patch_v1.0.1_to_v1.0.2.zip') 'old'
 		Set-Content (Join-Path $patches 'secret.txt') 'excluded'
 		$params = @{RootDirectory=$target; RuntimeIdentifier=$rid; CurrentVersion='1.0.2'; NextVersion='1.0.3'}
@@ -198,6 +208,23 @@ function xcrun {
 			}
 			Test-Exchange $retry @('limit') -ExpectedError '编号已用完'
 			Test-Exchange $retry @('yesterday',404,201)
+		} elseif ($mac -and $channel -eq 'stable') {
+			Test-Exchange $params @('denied') -ExpectedError 'HTTP 403'
+			# 模拟旧工具封存的单清单生产包，摘要正确也不允许发往制品库。
+			$originalZip = [IO.File]::ReadAllBytes($zip)
+			$originalState = [IO.File]::ReadAllText($pending)
+			$legacy = $originalState | ConvertFrom-Json
+			$single = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Update)
+			try { $single.GetEntry('oss_config.json').Delete() } finally { $single.Dispose() }
+			$legacy.Hash = (Get-FileHash $zip).Hash.ToLowerInvariant()
+			foreach ($format in 'dmg','plan-v2') {
+				$legacy.Format = $format
+				$legacy | ConvertTo-Json | Set-Content -LiteralPath $pending
+				Test-Exchange $retry @() -ExpectedError '旧单清单包需重新打包.*oss_config.json'
+			}
+			[IO.File]::WriteAllBytes($zip, $originalZip)
+			[IO.File]::WriteAllText($pending, $originalState)
+			Test-Exchange $retry @('missing',404,201)
 		} else { Test-Exchange $params @('missing',404,201) }
 		if (Test-Path $pending) { throw 'Retry marker not cleared' }
 		$archive = [IO.Compression.ZipFile]::OpenRead($zip)
@@ -211,8 +238,20 @@ function xcrun {
 				$delivery[0].Description -cne $record.Description -or $delivery[0].LastMandatoryVersion -cne '1.0.2') {
 				throw '交付清单缺少升级类型、简介或历史强制版本。'
 			}
+			if ($mac -and $channel -eq 'stable') {
+				# 模拟生产运维直接解压，不经过任何发布脚本。
+				$live = Join-Path $target 'unpacked'
+				[IO.Compression.ZipFile]::ExtractToDirectory($zip,$live)
+				$mainHash = (Get-FileHash -LiteralPath (Join-Path $live 'oss_config.json')).Hash
+				if ($mainHash -cne (Get-FileHash -LiteralPath (Join-Path $live 'mac_app_update.json')).Hash) { throw '新旧清单字节不一致。' }
+				foreach ($asset in @($delivery[0]) + @($delivery[0].Delta) + @($delivery[0].Deltas)) {
+					if (!$asset) { continue }
+					$localFile = Join-Path $live ([IO.Path]::GetFileName(([uri]$asset.Url).AbsolutePath))
+					if ((Get-FileHash -LiteralPath $localFile).Hash -ne $asset.Hash -or [IO.FileInfo]::new($localFile).Length -ne $asset.Size) { throw '解压后找不到匹配的升级文件。' }
+				}
+			}
 			foreach ($entry in $archive.Entries) {
-				if ($entry.FullName -eq $feed) { continue }
+				if ($entry.FullName -in $feed,'oss_config.json') { continue }
 				$stream = $entry.Open()
 				try {
 					if ((Get-FileHash -InputStream $stream).Hash -ne (Get-FileHash (Join-Path $patches $entry.FullName)).Hash) { throw 'ZIP entry mismatch' }

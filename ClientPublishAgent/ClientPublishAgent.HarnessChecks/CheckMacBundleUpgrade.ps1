@@ -34,17 +34,25 @@ Set-Content -LiteralPath (Join-Path $OutputDirectory "$prefix-$version-$RuntimeI
 		OssHost = 'https://example.test/osx-arm64'; SigningIdentity = 'test identity'; NotaryKeychainProfile = 'test profile'
 		BackupStagingRelease = $false
 	}
+	# 测试映像是文本，模拟 Mac 挂载与签名检查，保留升级入口的版本和升级类型判断。
+	$upgradeScript = Join-Path $mac 'upgrade-mac.ps1'
+	$mock = 'function Assert-MacProductionUpgrade($Image,$BaselineImage,$From,$To,$Runtime,$Bundle) { if (![IO.File]::Exists($Image) -or $Bundle -cne "com.gildata.warrenqf1") { throw "无效的正式版测试映像。" } }'
+	$fixture = [IO.File]::ReadAllText($upgradeScript).Replace('function Resolve-MacDeltaBaseline {', $mock + "`nfunction Resolve-MacDeltaBaseline {")
+	[IO.File]::WriteAllText($upgradeScript,$fixture,[Text.UTF8Encoding]::new($true))
 	$invalid = $params.Clone()
 	$invalid.SigningIdentity = $invalid.NotaryKeychainProfile = ''
 	try { & (Join-Path $mac 'upgrade-mac.ps1') @invalid; throw 'Missing signing configuration accepted' }
 	catch { if ($_.Exception.Message -notlike '*Developer ID Application*notarytool*') { throw } }
 	if (Test-Path (Join-Path $staging 'generalupdate.manifest.json')) { throw 'Invalid release modified staging' }
-	& (Join-Path $mac 'upgrade-mac.ps1') @params
+	try { & $upgradeScript @params; throw '首次升级允许了可选类型。' }
+	catch { if ($_.Exception.Message -notlike '*首次升级*强制升级*') { throw } }
+	$env:CLIENT_PUBLISH_UPGRADE_TYPE = 'mandatory'
+	& $upgradeScript @params
 	$feed = Join-Path $updates 'mac_app_update.json'
 	$first = Get-Content -LiteralPath $feed -Raw | ConvertFrom-Json -NoEnumerate
 	if ($first -isnot [array] -or $first.Count -ne 1) { throw 'First update must be a JSON array.' }
 	$record = $first[0]
-	if ($record.IsMandatory -isnot [bool] -or $record.IsMandatory -or
+	if ($record.IsMandatory -isnot [bool] -or !$record.IsMandatory -or
 		$record.Description -cne $env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION) { throw 'macOS 升级类型或简介不正确。' }
 	$payload = Join-Path $updates 'app_v1.0.0_to_v1.0.1.dmg'
 	if ($record.Url -ne 'https://example.test/osx-arm64/app_v1.0.0_to_v1.0.1.dmg' -or $record.Version -ne '1.0.1' -or

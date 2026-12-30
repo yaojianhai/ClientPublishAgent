@@ -7,16 +7,15 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
-using System.Text.RegularExpressions;
-using System.Net;
 
 namespace ClientPublishAgent.Services.Harness;
 
 public sealed record AgentProfile
 {
+    internal const string DefaultInstructions = "You are a general personal assistant. Reply in the user's language. Never claim tool success without evidence.";
     public Guid Id { get; init; } = Guid.NewGuid();
     public string Name { get; init; } = "Personal Assistant";
-    public string Instructions { get; init; } = "You are a general personal assistant. Reply in the user's language. Never claim tool success without evidence.";
+    public string Instructions { get; init; } = DefaultInstructions;
     public string Endpoint { get; init; } = "";
     public string Model { get; init; } = "";
     public string KeyEnvironmentVariable { get; init; } = "";
@@ -52,7 +51,8 @@ public sealed record AgentProfile
 public sealed record StoredConversation
 {
     public int Version { get; init; } = 1;
-    public string HarnessVersion { get; init; } = "1.27.0";
+    public const string CurrentHarnessVersion = "1.29.0";
+    public string HarnessVersion { get; init; } = CurrentHarnessVersion;
     public Guid Id { get; init; } = Guid.NewGuid();
     public Guid ProfileId { get; init; }
     public string Binding { get; init; } = "";
@@ -73,6 +73,10 @@ public sealed record StoredChatMessage(string Role, string Title, string Text);
 public sealed class PlatformStore
 {
     private readonly string _root;
+    // Kept outside AgentProfile so adding an alternative cannot invalidate historical session bindings.
+    private Dictionary<Guid, ModelConnection[]> _otherModels = [];
+    public IReadOnlyList<ModelConnection> OtherModelsFor(Guid profileId) =>
+        _otherModels.TryGetValue(profileId, out var models) ? models : [];
     public string Root => _root;
     public Guid? LastSelectedProfileId { get; private set; }
     public IReadOnlyList<SessionSearchIssue> SearchIssues { get; private set; } = [];
@@ -90,40 +94,46 @@ public sealed class PlatformStore
     public List<AgentProfile> LoadProfiles()
     {
         var path = Path.Combine(_root, "profiles.json");
-        if (!File.Exists(path)) return [new AgentProfile()];
+        if (!File.Exists(path)) { _otherModels = []; return [new AgentProfile()]; }
         var data = JsonSerializer.Deserialize(File.ReadAllText(path), PlatformJsonContext.Default.ProfilesDocument) ?? throw new InvalidDataException("Invalid profiles cache.");
         if (data.Version is not (1 or 2)) throw new InvalidDataException("Unsupported profiles cache version.");
         if (data.Profiles.Count == 0 || data.Profiles.Select(p => p.Id).Distinct().Count() != data.Profiles.Count)
             throw new InvalidDataException("Invalid profile identities.");
         LastSelectedProfileId = data.SelectedProfileId;
+        _otherModels = data.OtherModels ?? [];
         return data.Profiles;
     }
-    public void SaveProfiles(IEnumerable<AgentProfile> profiles, Guid? selectedProfileId = null)
+    public void SaveProfiles(IEnumerable<AgentProfile> profiles, Guid? selectedProfileId = null,
+        IReadOnlyList<ModelConnection>? otherModels = null)
     {
         var list = profiles.ToList();
         if (list.Count == 0 || list.Select(p => p.Id).Distinct().Count() != list.Count) throw new ArgumentException("Profile identities must be nonempty and unique.");
         foreach (var profile in list) ValidateProfile(profile);
         var selected = selectedProfileId ?? LastSelectedProfileId ?? list.FirstOrDefault()?.Id;
+        var alternatives = new Dictionary<Guid, ModelConnection[]>();
         foreach (var profile in list)
         {
-            var secret = ReadKey(profile.KeyEnvironmentVariable);
-            if (!string.IsNullOrEmpty(secret) && JsonSerializer.SerializeToElement(profile, PlatformJsonContext.Default.AgentProfile).EnumerateObject().Any(p =>
-                p.Value.ValueKind == JsonValueKind.String && p.Value.GetString()!.Contains(secret, StringComparison.Ordinal)))
-                throw new InvalidOperationException("配置中出现密钥值，拒绝保存。仅填写密钥环境变量名。");
+            var models = profile.Id == selected && otherModels is not null ? otherModels : OtherModelsFor(profile.Id);
+            if (models.Count == 0) continue;
+            var primary = ModelConnection.From(profile);
+            primary.Validate();
+            var unique = new HashSet<ModelConnection> { primary.ForComparison() };
+            foreach (var model in models)
+            {
+                model.Validate();
+                if (!unique.Add(model.ForComparison())) throw new ArgumentException("该模型连接已存在，请直接选择已保存的模型。");
+            }
+            alternatives.Add(profile.Id, models.ToArray());
         }
-        AtomicWrite(Path.Combine(_root, "profiles.json"), new ProfilesDocument(2, list, selected), PlatformJsonContext.Default.ProfilesDocument);
+        AtomicWrite(Path.Combine(_root, "profiles.json"), new ProfilesDocument(2, list, selected,
+            alternatives.Count == 0 ? null : alternatives), PlatformJsonContext.Default.ProfilesDocument);
+        _otherModels = alternatives;
         LastSelectedProfileId = selected;
     }
     public static void ValidateProfile(AgentProfile profile)
     {
         if (profile.Id == Guid.Empty || string.IsNullOrWhiteSpace(profile.Name)) throw new ArgumentException("Profile identity/name required.");
-        if (profile.KeyEnvironmentVariable.Length > 128 || (profile.KeyEnvironmentVariable.Length > 0 &&
-            !Regex.IsMatch(profile.KeyEnvironmentVariable, @"^[A-Za-z_][A-Za-z0-9_]*$")))
-            throw new ArgumentException("密钥只能填写环境变量名，不能填写密钥值。");
-        if (profile.Endpoint.Length > 0 && (!Uri.TryCreate(profile.Endpoint, UriKind.Absolute, out var uri) ||
-            uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0 ||
-            !(uri.Scheme == Uri.UriSchemeHttps || (uri.Scheme == Uri.UriSchemeHttp && IPAddress.TryParse(uri.Host, out var ip) && IPAddress.IsLoopback(ip)))))
-            throw new ArgumentException("Endpoint must be HTTPS or loopback HTTP, without credentials/query/fragment.");
+        ModelConnection.From(profile).Validate(allowIncomplete: true);
         if (!Path.IsPathFullyQualified(profile.WorkspaceRoot)) throw new ArgumentException("Workspace root must be absolute.");
         if (profile.FileMemory || profile.AutoMemory) WorkspaceBoundary.Resolve(profile.WorkspaceRoot, profile.MemoryDirectory);
         if (profile.Skills || profile.AutoSkills) WorkspaceBoundary.Resolve(profile.WorkspaceRoot, profile.SkillsDirectory);
@@ -138,7 +148,7 @@ public sealed class PlatformStore
     {
         if (string.IsNullOrWhiteSpace(name)) return null;
         var key = Environment.GetEnvironmentVariable(name);
-        if (string.IsNullOrEmpty(key) && OperatingSystem.IsWindows())
+        if (string.IsNullOrWhiteSpace(key) && OperatingSystem.IsWindows())
             key = Environment.GetEnvironmentVariable(name, EnvironmentVariableTarget.User) ??
                 Environment.GetEnvironmentVariable(name, EnvironmentVariableTarget.Machine);
         return key;
@@ -192,7 +202,8 @@ public sealed class PlatformStore
         WorkspaceBoundary.CheckNoLinks(SessionPath(id));
         var data = JsonSerializer.Deserialize(File.ReadAllText(SessionPath(id)), PlatformJsonContext.Default.StoredConversation)
             ?? throw new InvalidDataException("Invalid conversation cache.");
-        if (data.Version != 1 || data.HarnessVersion != "1.27.0" || data.Id != id || data.Session.ValueKind != JsonValueKind.Object ||
+        if (data.Version != 1 || data.HarnessVersion is not ("1.27.0" or StoredConversation.CurrentHarnessVersion) ||
+            data.Id != id || data.Session.ValueKind != JsonValueKind.Object ||
             data.ProfileId == Guid.Empty || data.Name is null || data.Transcript is null ||
             data.Messages?.Any(m => m is null || m.Role is null || m.Title is null || m.Text is null) == true)
             throw new InvalidDataException("Unsupported or invalid conversation cache.");
@@ -250,7 +261,8 @@ public sealed class PlatformStore
         }
         finally { if (File.Exists(staging)) File.Delete(staging); }
     }
-    internal sealed record ProfilesDocument(int Version, List<AgentProfile> Profiles, Guid? SelectedProfileId = null);
+    internal sealed record ProfilesDocument(int Version, List<AgentProfile> Profiles, Guid? SelectedProfileId = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<Guid, ModelConnection[]>? OtherModels = null);
 }
 
 [System.Text.Json.Serialization.JsonSerializable(typeof(AgentProfile))]

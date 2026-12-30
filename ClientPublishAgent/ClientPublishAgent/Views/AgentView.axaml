@@ -93,6 +93,7 @@
                     <SolidColorBrush x:Key="ChatBorderBrush" Color="#E1E1E1" />
                     <SolidColorBrush x:Key="ChatToolBrush" Color="#FAFAFA" />
                     <SolidColorBrush x:Key="ChatMutedBrush" Color="#666666" />
+                    <SolidColorBrush x:Key="ChatWarningBrush" Color="#B74212" />
                     <SolidColorBrush x:Key="WorkspaceSidebarBrush" Color="#F8F8F8" />
                     <SolidColorBrush x:Key="WorkspacePanelBrush" Color="#FAFAFA" />
                     <SolidColorBrush x:Key="SessionItemBrush" Color="#E7E7E7" />
@@ -106,6 +107,7 @@
                     <SolidColorBrush x:Key="ChatBorderBrush" Color="#464646" />
                     <SolidColorBrush x:Key="ChatToolBrush" Color="#242424" />
                     <SolidColorBrush x:Key="ChatMutedBrush" Color="#A9A9A9" />
+                    <SolidColorBrush x:Key="ChatWarningBrush" Color="#FFA37C" />
                     <SolidColorBrush x:Key="WorkspaceSidebarBrush" Color="#242424" />
                     <SolidColorBrush x:Key="WorkspacePanelBrush" Color="#303030" />
                     <SolidColorBrush x:Key="SessionItemBrush" Color="#383838" />
@@ -167,9 +169,6 @@
         <Style Selector="Border#Composer:focus-within">
             <Setter Property="BorderBrush" Value="{DynamicResource ChatMutedBrush}" />
         </Style>
-        <Style Selector="Grid#DialogArea.empty">
-            <Setter Property="VerticalAlignment" Value="Center" />
-        </Style>
         <Style Selector="Border.tool">
             <Setter Property="BorderBrush" Value="{DynamicResource ChatBorderBrush}" />
             <Setter Property="Background" Value="{DynamicResource ChatToolBrush}" />
@@ -186,6 +185,32 @@
         </Style>
         <Style Selector="TextBlock.muted">
             <Setter Property="Foreground" Value="{DynamicResource ChatMutedBrush}" />
+        </Style>
+        <Style Selector="FlyoutPresenter.approvals">
+            <Setter Property="Padding" Value="5" />
+            <Setter Property="CornerRadius" Value="14" />
+            <Setter Property="Background" Value="{DynamicResource ChatCanvasBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource ChatBorderBrush}" />
+        </Style>
+        <Style Selector="Button.approval-option">
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Padding" Value="10,7" />
+        </Style>
+        <Style Selector="TextBlock.approval-hint">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="LineHeight" Value="17" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="Foreground" Value="{DynamicResource ChatMutedBrush}" />
+        </Style>
+        <Style Selector="Path.approval-check">
+            <Setter Property="Stroke" Value="{DynamicResource ActionBrush}" />
+            <Setter Property="StrokeThickness" Value="1.6" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Data" Value="M1 7 L5 11 L13 1" />
+        </Style>
+        <Style Selector="TextBlock#ApprovalLabel.full">
+            <Setter Property="Foreground" Value="{DynamicResource ChatWarningBrush}" />
         </Style>
         <Style Selector="ListBox#SessionList">
             <Setter Property="Background" Value="Transparent" />
@@ -251,7 +276,8 @@
             <Setter Property="Opacity" Value="0" />
         </Style>
     </UserControl.Styles>
-    <Grid x:Name="WorkspaceGrid" ColumnDefinitions="252,Auto,4*,Auto,0" Background="{DynamicResource ChatCanvasBrush}">
+    <Grid Background="{DynamicResource ChatCanvasBrush}">
+        <Grid x:Name="WorkspaceGrid" ColumnDefinitions="252,Auto,4*,Auto,0" IsVisible="{Binding !#SettingsView.IsVisible}">
             <Border Grid.Column="0" IsVisible="{Binding IsSidebarVisible}" Background="{DynamicResource WorkspaceSidebarBrush}" Padding="12,14,0,12">
                 <Grid RowDefinitions="Auto,*,Auto" RowSpacing="8">
                     <StackPanel x:Name="SidebarContent" Spacing="8" Margin="0,0,16,0">
@@ -341,68 +367,16 @@
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
-                    <ScrollViewer Grid.Row="2" MaxHeight="390" HorizontalScrollBarVisibility="Disabled">
-                      <StackPanel Spacing="6" Margin="0,0,14,0">
-                        <Expander x:Name="AgentSettings" Header="Agent 配置" HorizontalAlignment="Stretch">
-                            <StackPanel Spacing="6" IsEnabled="{Binding CanEditSettings}">
-                                <TextBlock Text="配置修改后对新会话生效。" Classes="muted" TextWrapping="Wrap" />
-                                <ComboBox ItemsSource="{Binding Profiles}" SelectedItem="{Binding SelectedProfile}" HorizontalAlignment="Stretch" />
-                                <TextBox Text="{Binding ProfileName}" PlaceholderText="Agent 名称" />
-                                <TextBox Text="{Binding Instructions}" PlaceholderText="Agent instructions" AcceptsReturn="True" MinHeight="80" />
-                                <TextBlock Text="OpenAI 兼容 API 地址" />
-                                <TextBox x:Name="EndpointInput" Text="{Binding Endpoint}" PlaceholderText="https://.../v1" />
-                                <TextBlock Text="模型名称" />
-                                <TextBox Text="{Binding Model}" PlaceholderText="模型或部署名称" />
-                                <TextBlock Text="密钥环境变量名" />
-                                <TextBox Text="{Binding KeyEnvironmentVariable}" PlaceholderText="例如 DEEPSEEK_API_KEY（填写变量名）" />
-                                <TextBlock Text="工作区绝对路径" />
-                                <TextBox Text="{Binding WorkspaceRoot}" />
-                                <TextBlock Text="其他预设任务脚本根目录（桌面发布技能使用内置脚本）" TextWrapping="Wrap" />
-                                <TextBox Text="{Binding ScriptsDirectory}" />
-                                <TextBlock Text="MarketServer 仓库根目录（仅原生 Linux AOT）" TextWrapping="Wrap" />
-                                <TextBox Text="{Binding MarketServerRoot}" />
-                                <WrapPanel>
-                                    <Button Content="保存" Command="{Binding SaveProfileCommand}" Margin="0,0,4,4" />
-                                    <Button Content="新增" Command="{Binding NewProfileCommand}" Margin="0,0,4,4" />
-                                    <Button Content="删除 Agent" Command="{Binding DeleteProfileCommand}" Margin="0,0,4,4" />
-                                </WrapPanel>
-                            </StackPanel>
-                        </Expander>
-                        <Expander x:Name="AgentCapabilities" Header="能力与权限" HorizontalAlignment="Stretch">
-                            <StackPanel Spacing="6">
-                                <StackPanel IsEnabled="{Binding CanEditSettings}">
-                                    <CheckBox IsChecked="{Binding EnableFiles}"><TextBlock Text="工作区文件读写 / 文件传输（需授权）" TextWrapping="Wrap" /></CheckBox>
-                                    <CheckBox IsChecked="{Binding EnableTerminal}"><TextBlock Text="终端（非沙箱，授权后输出会发送给模型）" TextWrapping="Wrap" /></CheckBox>
-                                    <CheckBox IsChecked="{Binding EnablePackaging}" Content="跨平台任务插件" />
-                                    <TextBlock Text="启用后可说“发布 arm64、x64 升级包+安装包，下次版本 1.0.3”；使用升级打包配置和内置脚本，架构未指定时采用手工页面选择，并共用 Native AOT 与 macOS 签名设置。请先在手工打包页面选择升级类型并填写升级简介。架构逐项确认、顺序执行。" Classes="muted" TextWrapping="Wrap" />
-                                    <TextBlock Text="Agent 打包默认使用 OpenClaw 和 node_modules 缓存，缺失时自动下载；明确要求下载时重新下载对应制品。" Classes="muted" TextWrapping="Wrap" />
-                                    <CheckBox IsChecked="{Binding EnableMemory}"><TextBlock Text="显式文件 memory（需授权，无自动加载）" TextWrapping="Wrap" /></CheckBox>
-                                    <CheckBox IsChecked="{Binding EnableAutoMemory}"><TextBlock Text="自动 memory：每轮目录文本送到模型" TextWrapping="Wrap" /></CheckBox>
-                                    <TextBox Text="{Binding MemoryDirectory}" PlaceholderText="工作区相对 memory 目录" />
-                                    <CheckBox IsChecked="{Binding EnableSkills}"><TextBlock Text="显式技能/资源读取（需授权，无自动发现）" TextWrapping="Wrap" /></CheckBox>
-                                    <CheckBox IsChecked="{Binding EnableAutoSkills}"><TextBlock Text="自动发现 skills：元数据送到模型" TextWrapping="Wrap" /></CheckBox>
-                                    <TextBox Text="{Binding SkillsDirectory}" PlaceholderText="工作区相对 skills 目录" />
-                                    <TextBlock Text="自动能力独立授权：指定相对目录内容/技能元数据会自动上传到此模型。仅工作区内、不扫描全盘；内容不可信，凭据识别非完整DLP。写记忆仍须启用手动能力并授权；技能加载/资源需授权，不执行脚本。" TextWrapping="Wrap" />
-                                    <CheckBox IsChecked="{Binding EnableWebSearch}"><TextBlock Text="联网搜索（query 披露需授权）" TextWrapping="Wrap" /></CheckBox>
-                                    <TextBox Text="{Binding SearchEndpoint}" PlaceholderText="用户 SearXNG JSON endpoint：https://.../search" />
-                                    <TextBlock Text="自行配置支持 format=json 的 SearXNG 服务；HTTPS 或 localhost 回环HTTP。查询发送到该服务，可能是第三方；切勿授权私密查询。无需搜索密钥，不会发送模型密钥，不访问结果页面。" TextWrapping="Wrap" />
-                                    <CheckBox IsChecked="{Binding EnableBackground}"><TextBlock Text="具名背景 Researcher（无外部工具）" TextWrapping="Wrap" /></CheckBox>
-                                    <CheckBox IsChecked="{Binding EnableTelemetry}"><TextBlock Text="OTel instrumentation（无 exporter）" TextWrapping="Wrap" /></CheckBox>
-                                    <CheckBox IsChecked="{Binding EnableCompaction}"><TextBlock Text="Harness 自动上下文 compaction" TextWrapping="Wrap" /></CheckBox>
-                                    <TextBlock Text="模型上下文 token 上限 / 输出 token 上限" />
-                                    <TextBox Text="{Binding ContextTokens}" />
-                                    <TextBox Text="{Binding OutputTokens}" />
-                                </StackPanel>
-                                <Expander Header="权限说明与存储" HorizontalAlignment="Stretch">
-                                    <StackPanel Spacing="6">
-                                        <SelectableTextBlock Text="{Binding CacheInfo}" TextWrapping="Wrap" />
-                                        <TextBlock Text="{Binding CapabilityCatalog}" TextWrapping="Wrap" />
-                                    </StackPanel>
-                                </Expander>
-                            </StackPanel>
-                        </Expander>
-                      </StackPanel>
-                    </ScrollViewer>
+                    <Button x:Name="SettingsButton" Grid.Row="2" Classes="flat" Margin="0,0,14,0" Click="OpenSettings"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsEnabled="{Binding CanEditSettings}"
+                            ToolTip.Tip="打开设置 (Ctrl+,)" AutomationProperties.Name="设置">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                            <Path Width="16" Height="16" Stretch="Uniform" Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1.4"
+                                  Data="M9 2 H13 L14 5 L16 6 L19 5 L21 9 L19 11 V13 L21 15 L19 19 L16 18 L14 19 L13 22 H9 L8 19 L6 18 L3 19 L1 15 L3 13 V11 L1 9 L3 5 L6 6 L8 5 Z M14.5 12 A3.5 3.5 0 1 1 7.5 12 A3.5 3.5 0 1 1 14.5 12 Z" />
+                            <TextBlock Grid.Column="1" Text="设置" />
+                            <TextBlock Grid.Column="2" Classes="muted" Text="Ctrl+," FontSize="11" VerticalAlignment="Center" />
+                        </Grid>
+                    </Button>
                 </Grid>
             </Border>
             <GridSplitter x:Name="SidebarSplitter" IsVisible="{Binding IsSidebarVisible}" Grid.Column="1" Width="3" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Background="{DynamicResource ChatBorderBrush}" />
@@ -415,7 +389,7 @@
                     <TextBlock Grid.Column="1" IsVisible="{Binding !IsChatEmpty}" Text="{Binding ThreadTitle}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" VerticalAlignment="Center" />
                     <ToggleButton Grid.Column="2" x:Name="DetailsToggle" Classes="flat" Content="任务详情" IsChecked="{Binding IsDetailsVisible, Mode=TwoWay}" />
                 </Grid>
-                <Grid Grid.Row="1" x:Name="DialogArea" Classes.empty="{Binding IsChatEmpty}" RowDefinitions="*,Auto,Auto,Auto">
+                <Grid Grid.Row="1" x:Name="DialogArea" RowDefinitions="*,Auto,Auto,Auto">
                     <Grid>
                         <ScrollViewer x:Name="ChatScroll" IsVisible="{Binding !IsChatEmpty}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" ScrollChanged="ChatScrollChanged">
                             <StackPanel MaxWidth="780" Margin="16,12,16,16">
@@ -436,7 +410,7 @@
                         </ScrollViewer>
                         <StackPanel IsVisible="{Binding IsChatEmpty}" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" Margin="12,0,12,22">
                             <TextBlock Text="{x:Static r:ChatText.EmptyTitle}" FontSize="24" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" />
-                            <Button Content="配置模型" Click="OpenSettings" IsVisible="{Binding NeedsSetup}" HorizontalAlignment="Center" ToolTip.Tip="{x:Static r:ChatText.EmptyHint}" />
+                            <Button x:Name="SetupModelButton" Content="配置模型" Click="OpenSettings" IsVisible="{Binding NeedsSetup}" HorizontalAlignment="Center" ToolTip.Tip="{x:Static r:ChatText.EmptyHint}" />
                         </StackPanel>
                         <Button x:Name="JumpToLatest" Content="{x:Static r:ChatText.Latest}" IsVisible="False" CornerRadius="16" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,12" Click="JumpToLatestClicked" />
                     </Grid>
@@ -460,13 +434,96 @@
                                      FontSize="15" MinHeight="42" MaxHeight="150" BorderThickness="0" Padding="4,4" Background="Transparent" IsEnabled="{Binding CanType}"
                                      ScrollViewer.VerticalScrollBarVisibility="Auto" />
                             <Grid Grid.Row="1" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
-                                <Button Classes="flat" Click="OpenSettings" HorizontalAlignment="Left" ToolTip.Tip="{Binding ActiveProfile}" AutomationProperties.Name="Agent 配置">
-                                    <TextBlock Text="{Binding ActiveModel}" TextTrimming="CharacterEllipsis" Classes="muted" FontSize="12" />
+                                <Button x:Name="ModelSettingsButton" Classes="flat" HorizontalAlignment="Left" IsEnabled="{Binding CanEditSettings}"
+                                        ToolTip.Tip="{Binding ModelConnectionHint}" AutomationProperties.Name="选择模型">
+                                    <Button.Flyout>
+                                        <Flyout Placement="TopEdgeAlignedLeft" FlyoutPresenterClasses="approvals" VerticalOffset="-6">
+                                            <StackPanel Width="310" Spacing="4">
+                                                <TextBlock Classes="muted" Text="选择模型" Margin="10,6,10,2" FontSize="12" />
+                                                <ScrollViewer MaxHeight="270" HorizontalScrollBarVisibility="Disabled">
+                                                    <ItemsControl x:Name="ModelChoices" IsEnabled="{Binding !HasApproval}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate x:DataType="vm:ModelChoice">
+                                                                <Button Classes="flat approval-option choose-model" Click="ChooseModel" ToolTip.Tip="{Binding Connection.Endpoint}">
+                                                                    <Grid ColumnDefinitions="*,18" ColumnSpacing="8">
+                                                                        <StackPanel Spacing="2">
+                                                                            <TextBlock Text="{Binding Connection.Model}" TextTrimming="CharacterEllipsis" />
+                                                                            <TextBlock Classes="muted" FontSize="12" Text="{Binding Connection.Detail}" TextTrimming="CharacterEllipsis" />
+                                                                        </StackPanel>
+                                                                        <Path Grid.Column="1" Classes="approval-check" IsVisible="{Binding IsCurrent}" />
+                                                                    </Grid>
+                                                                </Button>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </ScrollViewer>
+                                                <TextBlock Classes="approval-hint" Text="切换模型会新开会话，历史内容保留在原会话。" Margin="10,0" IsVisible="{Binding !IsChatEmpty}" />
+                                                <TextBlock Classes="approval-hint" Text="请先处理或取消待审批的操作。" Margin="10,0" IsVisible="{Binding HasApproval}" />
+                                                <Border BorderBrush="{DynamicResource ChatBorderBrush}" BorderThickness="0,1,0,0" Padding="0,4,0,0">
+                                                    <Button x:Name="ManageModelsButton" Classes="flat approval-option" Content="添加或管理模型…" Click="OpenSettings" />
+                                                </Border>
+                                            </StackPanel>
+                                        </Flyout>
+                                    </Button.Flyout>
+                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
+                                        <Path Width="13" Height="14" Stretch="Uniform" Stroke="{DynamicResource ChatMutedBrush}" StrokeThickness="1.25"
+                                              Data="M1 6 L10 1 L19 6 V16 L10 21 L1 16 Z M1 6 L10 11 L19 6 M10 11 V21" />
+                                        <TextBlock Grid.Column="1" Text="{Binding ActiveModel}" TextTrimming="CharacterEllipsis" Classes="muted" FontSize="12" />
+                                        <Path Grid.Column="2" Stroke="{DynamicResource ChatMutedBrush}" StrokeThickness="1.3" Data="M1 1 L5 5 L9 1" VerticalAlignment="Center" />
+                                    </Grid>
                                 </Button>
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
-                                    <TextBlock Text="{Binding ApprovalModeText}" Classes="muted" FontSize="12" VerticalAlignment="Center" ToolTip.Tip="{Binding ModeText}" />
-                                    <Button Content="{x:Static r:ChatText.Revoke}" IsVisible="{Binding SessionApprovalEnabled}" Command="{Binding RevokeSessionApprovalCommand}" IsEnabled="{Binding CanRevokeSessionApproval}" Padding="5,2" />
-                                </StackPanel>
+                                <Button Grid.Column="1" x:Name="ApprovalModeButton" Classes="flat" IsEnabled="{Binding CanEditSettings}"
+                                        ToolTip.Tip="选择本次会话的授权方式" AutomationProperties.Name="{Binding ApprovalModeText}">
+                                    <Button.Flyout>
+                                        <Flyout Placement="TopEdgeAlignedRight" FlyoutPresenterClasses="approvals" VerticalOffset="-6">
+                                            <StackPanel x:Name="ApprovalMenu" Width="306">
+                                                <Grid ColumnDefinitions="*,Auto" Margin="10,2,6,3">
+                                                    <TextBlock Classes="muted" FontSize="12" VerticalAlignment="Center" Text="本会话如何批准工具操作？" />
+                                                    <ToggleButton Grid.Column="1" x:Name="ApprovalHelp" Classes="flat" Padding="4,3">
+                                                        <TextBlock Classes="muted" FontSize="12" TextDecorations="Underline" Text="了解更多" />
+                                                    </ToggleButton>
+                                                </Grid>
+                                                <StackPanel Margin="10,0,10,6" IsVisible="{Binding #ApprovalHelp.IsChecked}">
+                                                    <TextBlock Classes="approval-hint" Text="只影响后续请求，已有审批卡仍需处理。帮我批准仅自动放行工作区文件读取和目录列表。完全访问权限可能自动改写或删除文件、联网和发布。已启用的终端可访问工作区外的文件。取消任务或切换会话后恢复逐次授权。" />
+                                                    <Button x:Name="ToolSettingsButton" Classes="flat" Click="OpenToolSettings" Padding="0,4" FontSize="12" Content="管理工具与权限 →" />
+                                                </StackPanel>
+                                                <Button x:Name="AskOption" Classes="flat approval-option" Click="ChooseApprovalMode" Tag="{x:Static h:ToolApprovalMode.Ask}">
+                                                    <Grid ColumnDefinitions="*,18" ColumnSpacing="6">
+                                                        <StackPanel Spacing="2">
+                                                            <TextBlock Text="{x:Static r:ChatText.DefaultApproval}" />
+                                                            <TextBlock Classes="approval-hint" Text="每次需要授权时都询问你" />
+                                                        </StackPanel>
+                                                        <Path x:Name="AskCheck" Grid.Column="1" Classes="approval-check" IsVisible="{Binding AsksForApproval}" />
+                                                    </Grid>
+                                                </Button>
+                                                <Button x:Name="AssistedOption" Classes="flat approval-option" Click="ChooseApprovalMode" Tag="{x:Static h:ToolApprovalMode.Assisted}">
+                                                    <Grid ColumnDefinitions="*,18" ColumnSpacing="6">
+                                                        <StackPanel Spacing="2">
+                                                            <TextBlock Text="{x:Static r:ChatText.AssistedApproval}" />
+                                                            <TextBlock Classes="approval-hint" Text="仅自动批准工作区读取，结果发送给模型" />
+                                                        </StackPanel>
+                                                        <Path x:Name="AssistedCheck" Grid.Column="1" Classes="approval-check" IsVisible="{Binding AssistedApprovalEnabled}" />
+                                                    </Grid>
+                                                </Button>
+                                                <Button x:Name="FullOption" Classes="flat approval-option" Click="ChooseApprovalMode" Tag="{x:Static h:ToolApprovalMode.Full}">
+                                                    <Grid ColumnDefinitions="*,18" ColumnSpacing="6">
+                                                        <StackPanel Spacing="2">
+                                                            <TextBlock Text="{x:Static r:ChatText.SessionApproval}" Foreground="{DynamicResource ChatWarningBrush}" />
+                                                            <TextBlock Classes="approval-hint" Foreground="{DynamicResource ChatWarningBrush}" Text="自动批准所有已启用工具，包括终端和发布" />
+                                                        </StackPanel>
+                                                        <Path x:Name="FullCheck" Grid.Column="1" Classes="approval-check" IsVisible="{Binding SessionApprovalEnabled}" />
+                                                    </Grid>
+                                                </Button>
+                                            </StackPanel>
+                                        </Flyout>
+                                    </Button.Flyout>
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Path Width="13" Height="14" Stretch="Uniform" Stroke="{Binding #ApprovalLabel.Foreground}" StrokeThickness="1.25"
+                                              Data="M10 1 L19 5 V10 Q19 16 10 21 Q1 16 1 10 V5 Z M6 10 L9 13 L14 8" />
+                                        <TextBlock x:Name="ApprovalLabel" Text="{Binding ApprovalModeText}" Classes="muted" Classes.full="{Binding SessionApprovalEnabled}" FontSize="12" />
+                                        <Path Stroke="{DynamicResource ChatMutedBrush}" StrokeThickness="1.3" Data="M1 1 L5 5 L9 1" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
                                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
                                     <Button x:Name="StopButton" Classes="round" Command="{Binding CancelCommand}" IsVisible="{Binding CanCancel}"
                                             ToolTip.Tip="停止 (Esc)" AutomationProperties.Name="{x:Static r:ChatText.Stop}">
@@ -501,5 +558,7 @@
                     </TabControl>
                 </Grid>
             </Border>
+        </Grid>
+        <views:AgentSettingsView x:Name="SettingsView" IsVisible="False" />
     </Grid>
 </UserControl>

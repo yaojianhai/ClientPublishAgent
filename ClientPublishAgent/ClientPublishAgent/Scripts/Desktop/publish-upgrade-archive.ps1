@@ -50,6 +50,8 @@ function New-DeliveryManifest($History, $Record, $Files) {
 			($entry.IsMandatory -isnot [bool] -or $entry.IsMandatory)) {
 			$lastMandatory = [version]$entry.Version
 		}
+		# 生产包须能在空目录直接解压。历史记录参与强制版本判断，但不能引用 ZIP 外的旧补丁。
+		if (!$state.Beta -and $entry.Version -cne $NextVersion) { continue }
 		if ($mac) {
 			$item = $entry.Delta
 			if (!$item) { continue }
@@ -112,6 +114,56 @@ function New-DeliveryManifest($History, $Record, $Files) {
 	return ConvertTo-Json -InputObject @($full) -Depth 8 -Compress
 }
 
+function Write-ArchiveFeed($Zip, [string]$Name, [byte[]]$Bytes) {
+	$entry = $Zip.CreateEntry($Name, [IO.Compression.CompressionLevel]::Optimal)
+	$entry.LastWriteTime = [DateTimeOffset]::new(2000,1,1,0,0,0,[TimeSpan]::Zero)
+	$stream = $entry.Open()
+	try { $stream.Write($Bytes, 0, $Bytes.Length) } finally { $stream.Dispose() }
+}
+
+# 生产站按平台直接解压，运维不再转换清单。补传时也检查封存的 ZIP。
+function Assert-ProductionMacArchive([string]$Path) {
+	$archive = [IO.Compression.ZipFile]::OpenRead($Path)
+	try {
+		$digests = foreach ($name in 'mac_app_update.json','oss_config.json') {
+			$entries = @($archive.Entries | Where-Object FullName -ceq $name)
+			if ($entries.Count -ne 1 -or $entries[0].Length -le 0 -or $entries[0].Length -gt 8MB) {
+				throw "正式版 ZIP 根目录缺少唯一有效的 $name，不能直接解压发布。"
+			}
+			$stream = $entries[0].Open()
+			try { (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash } finally { $stream.Dispose() }
+		}
+		if ($digests[0] -cne $digests[1]) { throw '正式版 ZIP 的新旧清单内容不同。' }
+		$reader = [IO.StreamReader]::new($archive.GetEntry('oss_config.json').Open())
+		try { $records = $reader.ReadToEnd() | ConvertFrom-Json -NoEnumerate } finally { $reader.Dispose() }
+		if ($records -isnot [array] -or $records.Count -ne 1 -or $records[0].Version -cne $NextVersion) {
+			throw '正式版 ZIP 清单目标版本不符。'
+		}
+		$target = $records[0]
+		Assert-DesktopRecordChannel $target $Path
+		if ($target.IsMandatory -isnot [bool] -or $target.Description -isnot [string] -or [string]::IsNullOrWhiteSpace($target.Description)) {
+			throw '正式版 ZIP 缺少升级类型或升级简介。'
+		}
+		if ($CurrentVersion -ceq '1.0.0' -and !$target.IsMandatory) { throw '从正式 Mac 1.0.0 首次升级必须选择强制升级。' }
+		$baseUrl = (Resolve-DesktopOssHost -RuntimeIdentifier $RuntimeIdentifier).TrimEnd('/')
+		$fullName = "app_v${CurrentVersion}_to_v$NextVersion.dmg"
+		if ($target.PacketName -cne $fullName) { throw '完整 DMG 名称与升级版本不符。' }
+		foreach ($item in @($target) + @($target.Delta) + @($target.Deltas)) {
+			if ($null -eq $item) { continue }
+			$asset = if ($item -eq $target) { $fullName } else {
+				if ($item.FromVersion -cne $CurrentVersion -or ($item.Version -and $item.Version -cne $NextVersion)) {
+					throw '差分 DMG 版本不正确。'
+				}
+				"delta_v${CurrentVersion}_to_v$NextVersion-$($item.Hash).delta.dmg"
+			}
+			$entry = $archive.GetEntry($asset)
+			if (!$entry -or $entry.Length -ne $item.Size -or $item.Url -cne "$baseUrl/$asset") {
+				throw "正式版 ZIP 缺少升级文件、文件大小不符或下载地址不是正式站：$asset"
+			}
+		}
+	} finally { $archive.Dispose() }
+}
+
 function New-UpgradeArchive($Destination) {
 	Write-Host '[阶段] 压缩升级文件'
 	$feed = if ($mac) { 'mac_app_update.json' } else { 'oss_config.json' }
@@ -139,6 +191,7 @@ function New-UpgradeArchive($Destination) {
 		$files["delta_v${CurrentVersion}_to_v${NextVersion}-$deltaHash.delta.dmg"] = $deltaHash
 	}
 
+	$direct = !$state.Beta -and $state.Format -eq 'plan-v2'
 	if ($state.Format -eq 'plan-v2') {
 		$delivery = New-DeliveryManifest $history $record $files
 		$bytes = [Text.Encoding]::UTF8.GetBytes($delivery)
@@ -149,10 +202,7 @@ function New-UpgradeArchive($Destination) {
 		try {
 			$zip = [IO.Compression.ZipArchive]::new($output, [IO.Compression.ZipArchiveMode]::Create, $true)
 			try {
-				$entry = $zip.CreateEntry($feed, [IO.Compression.CompressionLevel]::Optimal)
-				$entry.LastWriteTime = [DateTimeOffset]::new(2000,1,1,0,0,0,[TimeSpan]::Zero)
-				$stream = $entry.Open()
-				try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+				if (!$direct) { Write-ArchiveFeed $zip $feed $bytes }
 				foreach ($name in $files.Keys) {
 					$path = Join-Path $directory $name
 					Assert-UpgradeFile $path
@@ -170,8 +220,14 @@ function New-UpgradeArchive($Destination) {
 						try { $source.CopyTo($stream) } finally { $stream.Dispose() }
 					} finally { $source.Dispose() }
 				}
+				# 先写升级文件，再写清单。Mac 旧版和新版从 ZIP 根目录读取完全相同的 UTF-8 字节。
+				if ($direct) {
+					if ($mac) { Write-ArchiveFeed $zip 'mac_app_update.json' $bytes }
+					Write-ArchiveFeed $zip 'oss_config.json' $bytes
+				}
 			} finally { $zip.Dispose() }
 		} finally { $output.Dispose() }
+		if ($direct -and $mac) { Assert-ProductionMacArchive $temp }
 		if ([IO.File]::Exists($Destination)) {
 			Assert-UpgradeFile $Destination
 			if ((Get-FileHash -LiteralPath $Destination).Hash -ne (Get-FileHash -LiteralPath $temp).Hash) {
@@ -388,6 +444,11 @@ try {
 		if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $state.Hash) { throw "待上传 ZIP 已改变：$archive" }
 	}
 	if ($Retry) {
+		# 旧任务可能没有 Format 或使用 dmg，所有尚未上传的正式 Mac 包都须满足直接解压条件。
+		if (!$uploaded -and $mac -and !$state.Beta) {
+			try { Assert-ProductionMacArchive $archive }
+			catch { throw [IO.InvalidDataException]::new("正式 Mac 补传校验失败，请核对打包配置和原始产物。旧单清单包需重新打包。$($_.Exception.Message)", $_.Exception) }
+		}
 		# 重试可能来自人工复制的目录，须核对已封存清单，不能只信任务记录。
 		$zip = [IO.Compression.ZipFile]::OpenRead($archive)
 		try {
@@ -413,6 +474,7 @@ try {
 	& (Join-Path $PSScriptRoot 'complete-upgrade-installer.ps1') -RootDirectory $RootDirectory -RuntimeIdentifier $RuntimeIdentifier -Archive $archive -State $state -Retry:$Retry
 	[IO.File]::Delete($installation)
 } catch {
+	if ($_.Exception -is [IO.InvalidDataException]) { throw }
 	if ($uploaded) {
 		throw "升级包已上传，安装包未完成：$($_.Exception.Message) 可使用 publish-upgrade-archive.ps1 -Retry -RuntimeIdentifier $RuntimeIdentifier -RootDirectory '$RootDirectory' 单独补做安装包。"
 	}

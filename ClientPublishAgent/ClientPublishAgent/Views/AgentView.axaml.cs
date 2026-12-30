@@ -32,6 +32,12 @@ public partial class AgentView : UserControl
 	{
 		ArgumentNullException.ThrowIfNull(viewModel);
 		InitializeComponent();
+		SettingsView.Closed += (_, _) => ChatInput.Focus();
+		ApprovalModeButton.Flyout!.Closed += (_, _) => ApprovalHelp.IsChecked = false;
+		ModelSettingsButton.Flyout!.Opened += (_, _) =>
+		{
+			if (DataContext is AgentWorkspaceViewModel vm) ModelChoices.ItemsSource = vm.GetModelChoices();
+		};
 		_historyTimer.Tick += (_, _) => UpdateHistoryClock();
 		ChatInput.AddHandler(InputElement.KeyDownEvent, ChatInputKeyDown, RoutingStrategies.Tunnel);
 		AddHandler(InputElement.KeyDownEvent, WorkspaceKeyDown, RoutingStrategies.Tunnel);
@@ -136,10 +142,24 @@ public partial class AgentView : UserControl
 	private void WorkspaceKeyDown(object? sender, KeyEventArgs e)
 	{
 		if (DataContext is not AgentWorkspaceViewModel vm) return;
+		if (SettingsView.IsVisible)
+		{
+			// Let the profile dropdown handle Escape before leaving the editor.
+			if (e.Key == Key.Escape && e.KeyModifiers == KeyModifiers.None &&
+			    e.Source is not ComboBox { IsDropDownOpen: true })
+			{
+				SettingsView.GoBack();
+				e.Handled = true;
+			}
+			return;
+		}
 		if (e.KeyModifiers is KeyModifiers.Control or KeyModifiers.Meta)
 		{
 			switch (e.Key)
 			{
+				case Key.OemComma:
+					SettingsView.Open();
+					break;
 				case Key.B:
 					vm.IsSidebarVisible = !vm.IsSidebarVisible;
 					break;
@@ -169,14 +189,30 @@ public partial class AgentView : UserControl
 
 	private void OpenSettings(object? sender, RoutedEventArgs e)
 	{
-		if (DataContext is not AgentWorkspaceViewModel vm) return;
-		vm.IsSidebarVisible = true;
-		AgentSettings.IsExpanded = true;
-		Dispatcher.UIThread.Post(() =>
-		{
-			EndpointInput.BringIntoView();
-			if (vm.CanEditSettings) EndpointInput.Focus();
-		}, DispatcherPriority.Loaded);
+		ModelSettingsButton.Flyout?.Hide();
+		SettingsView.Open();
+	}
+
+	private async void ChooseModel(object? sender, RoutedEventArgs e)
+	{
+		if (sender is not Button { DataContext: ModelChoice choice } || DataContext is not AgentWorkspaceViewModel vm) return;
+		ModelSettingsButton.Flyout?.Hide();
+		if (!choice.IsCurrent) await vm.SwitchModelAsync(choice.Connection);
+		if (!SettingsView.IsVisible) ChatInput.Focus();
+	}
+
+	private void OpenToolSettings(object? sender, RoutedEventArgs e)
+	{
+		ApprovalModeButton.Flyout?.Hide();
+		SettingsView.Open(tools: true);
+	}
+
+	private async void ChooseApprovalMode(object? sender, RoutedEventArgs e)
+	{
+		if (sender is not Button { Tag: ToolApprovalMode mode } || DataContext is not AgentWorkspaceViewModel vm) return;
+		ApprovalModeButton.Flyout?.Hide();
+		await vm.SetApprovalModeAsync(mode);
+		if (!SettingsView.IsVisible) ChatInput.Focus();
 	}
 
 	private async void CopyReply(object? sender, RoutedEventArgs e)

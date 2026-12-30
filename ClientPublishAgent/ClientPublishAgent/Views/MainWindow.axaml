@@ -18,10 +18,10 @@
                 <TabItem Header="Agent 工作区">
                     <views:AgentView x:Name="AgentWorkspace" />
                 </TabItem>
-                <TabItem Header="手工跨平台任务">
+                <TabItem x:Name="ManualTab" Header="手工跨平台任务">
                     <views:MainView />
                 </TabItem>
-                <TabItem Header="升级打包配置">
+                <TabItem x:Name="PackagingTab" Header="升级打包配置">
                     <views:PackagingPathsView />
                 </TabItem>
                 <TabItem Header="脚本管理">

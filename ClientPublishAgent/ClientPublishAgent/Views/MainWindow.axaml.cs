@@ -8,6 +8,9 @@ public partial class MainWindow : Window
 {
     private bool _closedSafely;
     private bool _closing;
+    internal void ShowPackagingPaths() => MainTabs.SelectedItem = PackagingTab;
+    internal void ShowManualTasks() => MainTabs.SelectedItem = ManualTab;
+
     public MainWindow()
     {
         InitializeComponent();

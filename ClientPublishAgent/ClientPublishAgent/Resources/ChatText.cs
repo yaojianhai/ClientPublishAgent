@@ -25,6 +25,7 @@ internal static class ChatText
 	public static string SessionWarning => Get(nameof(SessionWarning));
 	public static string Revoke => Get(nameof(Revoke));
 	public static string DefaultApproval => Get(nameof(DefaultApproval));
+	public static string AssistedApproval => Get(nameof(AssistedApproval));
 	public static string SessionApproval => Get(nameof(SessionApproval));
 	public static string Thinking => Get(nameof(Thinking));
 	public static string EmptyTitle => Get(nameof(EmptyTitle));

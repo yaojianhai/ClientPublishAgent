@@ -8,7 +8,7 @@ $pending = Join-Path $root ('.mac-notary-' + [guid]::NewGuid().ToString('N'))
 $previousUpgradeType = $env:CLIENT_PUBLISH_UPGRADE_TYPE
 $previousDescription = $env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION
 try {
-	$env:CLIENT_PUBLISH_UPGRADE_TYPE = 'optional'
+	$env:CLIENT_PUBLISH_UPGRADE_TYPE = 'mandatory'
 	$env:CLIENT_PUBLISH_UPGRADE_DESCRIPTION = "批量上传研报`n支持对比多家公司"
 	New-Item -ItemType Directory -Path $mac,$stage,$pending -Force | Out-Null
 	foreach ($name in 'backup-staging-release.ps1','publish-root-config.ps1','publish-openclaw.ps1','complete-upgrade-installer.ps1') {
@@ -17,6 +17,11 @@ try {
 	foreach ($name in 'mac-publish&upgrade&package.ps1','upgrade-mac.ps1') {
 		Copy-Item -LiteralPath (Join-Path $scripts "mac-package/$name") -Destination $mac
 	}
+	# 测试映像是文本，模拟 Mac 挂载与签名检查，保留升级入口的版本和升级类型判断。
+	$upgradeScript = Join-Path $mac 'upgrade-mac.ps1'
+	$mock = 'function Assert-MacProductionUpgrade($Image,$BaselineImage,$From,$To,$Runtime,$Bundle) { if (![IO.File]::Exists($Image) -or $Bundle -cne "com.gildata.warrenqf1") { throw "无效的正式版测试映像。" } }'
+	$fixture = [IO.File]::ReadAllText($upgradeScript).Replace('function Resolve-MacDeltaBaseline {', $mock + "`nfunction Resolve-MacDeltaBaseline {")
+	[IO.File]::WriteAllText($upgradeScript,$fixture,[Text.UTF8Encoding]::new($true))
 	. (Join-Path $test 'publish-openclaw.ps1')
 	# 此用例隔离站点请求，真实入口校验由 CheckDesktopOssHost 覆盖。
 	Add-Content -LiteralPath (Join-Path $test 'publish-root-config.ps1') -Value 'function Confirm-DesktopOssHost($src,$rid,$address,$mode) { Resolve-DesktopOssHost $rid $address $mode }'

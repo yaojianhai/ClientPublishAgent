@@ -34,6 +34,7 @@
     <PackageReference Include="CommunityToolkit.Mvvm" />
     <PackageReference Include="Microsoft.Agents.AI.Harness" />
     <PackageReference Include="Microsoft.Extensions.AI.OpenAI" />
-    <PackageReference Include="System.Text.Json" PrivateAssets="All" IncludeAssets="analyzers" NoWarn="NU1510" />
+    <!-- Keep the JSON source generator, compile references and runtime on the same version. -->
+    <PackageReference Include="System.Text.Json" />
   </ItemGroup>
 </Project>
